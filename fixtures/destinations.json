@@ -1,0 +1,291 @@
+{
+  "source": "Synthetic fixture dataset for WhereNext AI demos and tests. Not real quotes.",
+  "generated_at": "2026-12-06T00:00:00Z",
+  "currency": "EUR",
+  "price_basis": "round_trip_per_person",
+  "destinations": [
+    {
+      "stable_id": "lisbon-pt",
+      "name": "Lisbon",
+      "country": "Portugal",
+      "airport": "LIS",
+      "lat": 38.7223,
+      "lon": -9.1393,
+      "timezone": "Europe/Lisbon",
+      "interests": ["food", "culture", "nightlife", "coast"],
+      "flight": {
+        "duration_minutes": 165,
+        "stops": 0,
+        "price_eur": 148,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a 4-night trip."]
+      }
+    },
+    {
+      "stable_id": "porto-pt",
+      "name": "Porto",
+      "country": "Portugal",
+      "airport": "OPO",
+      "lat": 41.1579,
+      "lon": -8.6291,
+      "timezone": "Europe/Lisbon",
+      "interests": ["food", "wine", "culture", "coast"],
+      "flight": {
+        "duration_minutes": 170,
+        "stops": 0,
+        "price_eur": 162,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a 4-night trip."]
+      }
+    },
+    {
+      "stable_id": "barcelona-es",
+      "name": "Barcelona",
+      "country": "Spain",
+      "airport": "BCN",
+      "lat": 41.3874,
+      "lon": 2.1686,
+      "timezone": "Europe/Madrid",
+      "interests": ["food", "architecture", "beach", "nightlife"],
+      "flight": {
+        "duration_minutes": 115,
+        "stops": 0,
+        "price_eur": 118,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a weekend."]
+      }
+    },
+    {
+      "stable_id": "madrid-es",
+      "name": "Madrid",
+      "country": "Spain",
+      "airport": "MAD",
+      "lat": 40.4168,
+      "lon": -3.7038,
+      "timezone": "Europe/Madrid",
+      "interests": ["food", "museums", "culture", "nightlife"],
+      "flight": {
+        "duration_minutes": 140,
+        "stops": 0,
+        "price_eur": 132,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a 4-night trip."]
+      }
+    },
+    {
+      "stable_id": "seville-es",
+      "name": "Seville",
+      "country": "Spain",
+      "airport": "SVQ",
+      "lat": 37.3891,
+      "lon": -5.9845,
+      "timezone": "Europe/Madrid",
+      "interests": ["culture", "food", "architecture"],
+      "flight": {
+        "duration_minutes": 180,
+        "stops": 0,
+        "price_eur": 176,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a 4-night trip."]
+      }
+    },
+    {
+      "stable_id": "athens-gr",
+      "name": "Athens",
+      "country": "Greece",
+      "airport": "ATH",
+      "lat": 37.9838,
+      "lon": 23.7275,
+      "timezone": "Europe/Athens",
+      "interests": ["history", "culture", "food", "beach"],
+      "flight": {
+        "duration_minutes": 170,
+        "stops": 0,
+        "price_eur": 192,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a 5-night trip."]
+      }
+    },
+    {
+      "stable_id": "budapest-hu",
+      "name": "Budapest",
+      "country": "Hungary",
+      "airport": "BUD",
+      "lat": 47.4979,
+      "lon": 19.0402,
+      "timezone": "Europe/Budapest",
+      "interests": ["city break", "food", "thermal baths", "nightlife"],
+      "flight": {
+        "duration_minutes": 105,
+        "stops": 0,
+        "price_eur": 96,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a weekend."]
+      }
+    },
+    {
+      "stable_id": "prague-cz",
+      "name": "Prague",
+      "country": "Czechia",
+      "airport": "PRG",
+      "lat": 50.0755,
+      "lon": 14.4378,
+      "timezone": "Europe/Prague",
+      "interests": ["city break", "architecture", "culture", "nightlife"],
+      "flight": {
+        "duration_minutes": 90,
+        "stops": 0,
+        "price_eur": 104,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a weekend."]
+      }
+    },
+    {
+      "stable_id": "krakow-pl",
+      "name": "Krakow",
+      "country": "Poland",
+      "airport": "KRK",
+      "lat": 50.0647,
+      "lon": 19.945,
+      "timezone": "Europe/Warsaw",
+      "interests": ["history", "culture", "food", "city break"],
+      "flight": {
+        "duration_minutes": 120,
+        "stops": 0,
+        "price_eur": 92,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a weekend."]
+      }
+    },
+    {
+      "stable_id": "marrakech-ma",
+      "name": "Marrakech",
+      "country": "Morocco",
+      "airport": "RAK",
+      "lat": 31.6295,
+      "lon": -7.9811,
+      "timezone": "Africa/Casablanca",
+      "interests": ["culture", "food", "souks", "desert"],
+      "flight": {
+        "duration_minutes": 215,
+        "stops": 0,
+        "price_eur": 208,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a 4-night trip."]
+      }
+    },
+    {
+      "stable_id": "istanbul-tr",
+      "name": "Istanbul",
+      "country": "Turkiye",
+      "airport": "IST",
+      "lat": 41.0082,
+      "lon": 28.9784,
+      "timezone": "Europe/Istanbul",
+      "interests": ["culture", "food", "history", "shopping"],
+      "flight": {
+        "duration_minutes": 175,
+        "stops": 0,
+        "price_eur": 196,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a 5-night trip."]
+      }
+    },
+    {
+      "stable_id": "tbilisi-ge",
+      "name": "Tbilisi",
+      "country": "Georgia",
+      "airport": "TBS",
+      "lat": 41.7151,
+      "lon": 44.8271,
+      "timezone": "Asia/Tbilisi",
+      "interests": ["food", "wine", "culture", "hiking"],
+      "flight": {
+        "duration_minutes": 260,
+        "stops": 1,
+        "price_eur": 268,
+        "baggage": "cabin bag only",
+        "limitations": ["One-stop sample itinerary; layover not included."]
+      }
+    },
+    {
+      "stable_id": "batumi-ge",
+      "name": "Batumi",
+      "country": "Georgia",
+      "airport": "BUS",
+      "lat": 41.6168,
+      "lon": 41.6367,
+      "timezone": "Asia/Tbilisi",
+      "interests": ["coast", "nature", "food"],
+      "flight": {
+        "duration_minutes": 330,
+        "stops": 1,
+        "price_eur": 310,
+        "baggage": "cabin bag only",
+        "limitations": ["Long one-stop sample itinerary."]
+      }
+    },
+    {
+      "stable_id": "palermo-it",
+      "name": "Palermo",
+      "country": "Italy",
+      "airport": "PMO",
+      "lat": 38.1157,
+      "lon": 13.3615,
+      "timezone": "Europe/Rome",
+      "interests": ["food", "beach", "culture", "history"],
+      "flight": {
+        "duration_minutes": 115,
+        "stops": 0,
+        "price_eur": 88,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a weekend."]
+      }
+    },
+    {
+      "stable_id": "malta-mt",
+      "name": "Valletta",
+      "country": "Malta",
+      "airport": "MLA",
+      "lat": 35.8989,
+      "lon": 14.5146,
+      "timezone": "Europe/Malta",
+      "interests": ["coast", "history", "food", "diving"],
+      "flight": {
+        "duration_minutes": 120,
+        "stops": 0,
+        "price_eur": 84,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a weekend."]
+      }
+    },
+    {
+      "stable_id": "madeira-pt",
+      "name": "Funchal",
+      "country": "Portugal",
+      "airport": "FNC",
+      "lat": 32.6669,
+      "lon": -16.9241,
+      "timezone": "Europe/Lisbon",
+      "interests": ["nature", "hiking", "coast", "food"],
+      "flight": {
+        "duration_minutes": 225,
+        "stops": 0,
+        "price_eur": 198,
+        "baggage": "cabin bag only",
+        "limitations": ["Sample fare for a 5-night trip."]
+      }
+    },
+    {
+      "stable_id": "kotor-me",
+      "name": "Kotor",
+      "country": "Montenegro",
+      "airport": "TIV",
+      "lat": 42.4247,
+      "lon": 18.7712,
+      "timezone": "Europe/Podgorica",
+      "interests": ["coast", "history", "nature", "hiking"],
+      "flight": null
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+.python/
+.uv-cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest_cache/**
+pytest-cache-files-*/
+pytest-of-*
+.ruff_cache/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+.npm-cache/
+*.tsbuildinfo
+frontend/public/maplibre-gl-worker.mjs
+
+# Local tooling scratch space
+.tools/
+
+# Local data and artifacts
+data/
+*.db
+*.sqlite3
+*.log
+.DS_Store
+playwright-report/
+test-results/

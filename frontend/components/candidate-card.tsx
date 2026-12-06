@@ -1,0 +1,207 @@
+import type { ClimateSummary } from "@/lib/types";
+import type { RankedCandidate } from "@/lib/scoring";
+import { formatDate, formatDateTime, formatPrice } from "@/lib/format";
+
+function formatDuration(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 ? `${hours}h` : `${hours}h ${String(rest).padStart(2, "0")}m`;
+}
+
+function formatStops(stops: number): string {
+  if (stops === 0) {
+    return "direct";
+  }
+  return stops === 1 ? "1 stop" : `${stops} stops`;
+}
+
+function formatClimate(climate: ClimateSummary | null): { main: string; detail: string } {
+  if (!climate || climate.daily_high_c === null) {
+    return { main: "Climate unavailable", detail: "No historical sample" };
+  }
+  const wet =
+    climate.wet_day_fraction === null
+      ? "wet days unknown"
+      : `${Math.round(climate.wet_day_fraction * 100)}% wet days`;
+  return {
+    main: `${Math.round(climate.daily_high_c)}° / ${
+      climate.daily_low_c === null ? "?" : Math.round(climate.daily_low_c)
+    }°C`,
+    detail: `${wet} · ${climate.period}`,
+  };
+}
+
+function ScoreBadge({ score, coverage }: { score: number | null; coverage: number }) {
+  return (
+    <div className="rounded-xl border border-emerald-400/20 bg-emerald-400/5 px-2.5 py-1.5 text-right">
+      <p className="text-lg font-semibold leading-none text-emerald-300">
+        {score === null ? "—" : Math.round(score)}
+      </p>
+      <p className="mt-1 text-[9px] uppercase tracking-wider text-stone-500">
+        score · {Math.round(coverage * 100)}% data
+      </p>
+    </div>
+  );
+}
+
+export function CandidateCard({
+  entry,
+  mode,
+}: {
+  entry: RankedCandidate;
+  mode: "fixture" | "live";
+}) {
+  const { candidate, score, coverage } = entry;
+  const { destination, flight, climate, warnings, component_scores, cost } = candidate;
+  const climateView = formatClimate(climate);
+
+  return (
+    <article className="flex h-full flex-col rounded-2xl border border-stone-800 bg-stone-900/40 p-5 transition-colors hover:border-stone-700">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="truncate text-lg font-semibold tracking-tight">{destination.name}</h3>
+          <p className="mt-0.5 text-sm text-stone-500">
+            {destination.country} · <span className="font-mono text-xs">{destination.airport}</span>
+          </p>
+        </div>
+        <div className="flex flex-col items-end gap-1">
+          {candidate.shortlisted ? (
+            <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[9px] font-medium uppercase tracking-wider text-emerald-300">
+              Shortlist
+            </span>
+          ) : null}
+          <ScoreBadge score={score} coverage={coverage} />
+        </div>
+      </div>
+
+      <ul className="mt-3 flex flex-wrap gap-1.5">
+        {destination.interests.slice(0, 3).map((interest) => (
+          <li
+            key={interest}
+            className="rounded-full bg-stone-800/70 px-2.5 py-1 text-[11px] text-stone-400"
+          >
+            {interest}
+          </li>
+        ))}
+        {destination.interests.length === 0 ? (
+          <li className="text-[11px] text-stone-600">No interest profile</li>
+        ) : null}
+      </ul>
+
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <div className="rounded-lg bg-stone-950/60 p-2.5">
+          <p className="text-[9px] uppercase tracking-wider text-stone-600">Climate</p>
+          <p className="mt-1 text-sm text-stone-200">{climateView.main}</p>
+          <p className="mt-0.5 text-[10px] leading-snug text-stone-500">{climateView.detail}</p>
+          <a
+            href="https://open-meteo.com/"
+            target="_blank"
+            rel="noreferrer"
+            className="mt-0.5 inline-block text-[9px] text-stone-600 underline underline-offset-2 hover:text-stone-400"
+          >
+            Weather data by Open-Meteo.com
+          </a>
+        </div>
+        <div className="rounded-lg bg-stone-950/60 p-2.5">
+          <p className="text-[9px] uppercase tracking-wider text-stone-600">Flight</p>
+          <p className="mt-1 text-sm text-stone-200">
+            {flight ? `${formatDuration(flight.duration_minutes)} · ${formatStops(flight.stops)}` : "Unavailable"}
+          </p>
+          <p className="mt-0.5 text-[10px] leading-snug text-stone-500">
+            {flight
+              ? `${formatDate(flight.departure_date)} – ${formatDate(flight.return_date)}`
+              : "No itinerary data"}
+          </p>
+        </div>
+      </div>
+
+      {candidate.shortlisted && cost ? (
+        <div className="mt-3 rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-3">
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="text-[9px] uppercase tracking-wider text-emerald-300/80">
+              Known total / person
+            </span>
+            <span className="text-base font-semibold text-emerald-300">
+              {formatPrice(cost.total_min)}
+            </span>
+          </div>
+          <p className="mt-1 text-[10px] leading-relaxed text-stone-500">
+            flight {formatPrice(cost.flight)}
+            {cost.lodging !== null
+              ? ` + ${cost.nights ?? "?"} nights lodging ${formatPrice(cost.lodging)}`
+              : " + lodging unavailable"}
+          </p>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] text-stone-600">daily spend, taxes, bags excluded</span>
+            {candidate.budget_verdict === "over" ? (
+              <span className="rounded-full border border-red-400/30 bg-red-400/10 px-2 py-0.5 text-[9px] text-red-300">
+                Over known budget
+              </span>
+            ) : (
+              <span className="rounded-full border border-stone-700 px-2 py-0.5 text-[9px] text-stone-500">
+                Budget unverified
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-[9px] text-stone-600">
+            flight checked {formatDateTime(flight?.fetched_at)} · hotel checked{" "}
+            {formatDateTime(cost.lodging_fetched_at)}
+          </p>
+        </div>
+      ) : null}
+
+      <div className="mt-auto pt-4">
+        <div className="flex items-end justify-between gap-3 border-t border-stone-800 pt-3">
+          <div>
+            <p className="text-[10px] uppercase tracking-wider text-stone-600">
+              {mode === "live" ? "Fare per person" : "Fixture fare"}
+            </p>
+            <p className="text-[10px] text-stone-600">
+              {flight?.price_basis === "round_trip_per_person"
+                ? "Round trip · per person"
+                : "Basis unknown"}
+            </p>
+            <p className="mt-0.5 text-[10px] text-stone-600">
+              {flight?.provider === "serpapi_google_flights"
+                ? "Google Flights · re-checked"
+                : flight?.provider === "fixture"
+                  ? "Fixture estimate"
+                  : "Explore sample"}
+            </p>
+            {flight?.source_url ? (
+              <a
+                href={flight.source_url}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 inline-block text-[10px] text-stone-500 underline underline-offset-2 hover:text-stone-300"
+              >
+                {flight.provider === "serpapi_google_flights" ? "Flights source ↗" : "Explore itinerary ↗"}
+              </a>
+            ) : null}
+          </div>
+          <p className="text-xl font-semibold text-emerald-300">
+            {flight?.price === null || flight?.price === undefined
+              ? "Unavailable"
+              : formatPrice(flight.price)}
+          </p>
+        </div>
+
+        {component_scores ? (
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] uppercase tracking-wider text-stone-600">
+            {Object.entries(component_scores).map(([name, value]) => (
+              <span key={name}>
+                {name} {Math.round(value)}
+              </span>
+            ))}
+          </div>
+        ) : null}
+
+        {warnings.map((warning) => (
+          <p key={warning} className="mt-2 text-[11px] leading-relaxed text-amber-300/80">
+            {warning}
+          </p>
+        ))}
+      </div>
+    </article>
+  );
+}
