@@ -10,7 +10,7 @@ from app.models.schemas import SearchRequest
 from app.providers.cache import TTLCache
 from app.providers.http import ProviderError
 from app.providers.openmeteo import OpenMeteoClimateProvider
-from app.providers.serpapi import SerpApiExploreProvider
+from app.providers.serpapi import SerpApiExploreProvider, _add_months
 
 
 def make_request(**overrides) -> SearchRequest:
@@ -106,7 +106,55 @@ def test_serpapi_outside_six_month_horizon_returns_no_candidates():
 
     assert result.candidates == []
     assert any("six months" in warning for warning in result.warnings)
+    assert result.no_results_reason is not None
+    assert "six months" in result.no_results_reason
     assert result.provider_calls == 0
+
+
+def test_serpapi_seventh_month_ahead_is_already_outside_horizon():
+    """Explore accepts the current month plus five, as the 400 error states."""
+    start = _add_months(date.today().replace(day=1), 6)
+
+    async def run():
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"destinations": []})
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            provider = SerpApiExploreProvider(
+                "test-key", client=client, max_calls=10, cache=TTLCache(ttl_seconds=60)
+            )
+            return await provider.search(
+                make_request(
+                    earliest_departure=start.isoformat(),
+                    latest_return=(start + timedelta(days=20)).isoformat(),
+                )
+            )
+
+    result = asyncio.run(run())
+
+    assert result.provider_calls == 0
+    assert result.no_results_reason is not None
+    horizon = _add_months(date.today().replace(day=1), 5).strftime("%B %Y")
+    assert horizon in result.no_results_reason
+
+
+def test_serpapi_reports_trip_length_gap_between_buckets():
+    async def run():
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"destinations": []})
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            provider = SerpApiExploreProvider(
+                "test-key", client=client, max_calls=10, cache=TTLCache(ttl_seconds=60)
+            )
+            return await provider.search(make_request(duration_min=9, duration_max=11))
+
+    result = asyncio.run(run())
+
+    assert result.candidates == []
+    assert result.provider_calls == 0
+    assert result.no_results_reason is not None
+    assert "9–11 nights" in result.no_results_reason
 
 
 def test_openmeteo_summarizes_three_sample_years():

@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.db import Base, SQLiteCache
-from app.models.schemas import Destination
+from app.models.schemas import Destination, HotelPreferences
 from app.providers.cache import TTLCache
 from app.providers.openmeteo import OpenMeteoClimateProvider
 from app.providers.serpapi_flights import SerpApiFlightsProvider
@@ -214,3 +214,88 @@ def test_hotels_prefers_hotel_over_cheaper_rental():
     assert quote.nightly == 100.0
     assert quote.currency == "EUR"
     assert quote.source_label == "Official site"
+
+
+def test_hotels_forwards_rating_and_free_cancellation_filters():
+    captured: dict[str, str] = {}
+    payload = {
+        "properties": [
+            {
+                "name": "Hotel Example",
+                "type": "hotel",
+                "overall_rating": 4.6,
+                "total_rate": {"extracted_lowest": 700},
+                "rate_per_night": {"extracted_lowest": 100},
+                "prices": [{"source": "Official site"}],
+            }
+        ]
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(dict(request.url.params))
+        return httpx.Response(200, json=payload)
+
+    async def run():
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            from app.providers.serpapi_hotels import SerpApiHotelsProvider
+
+            provider = SerpApiHotelsProvider("key", client=client, cache=TTLCache(ttl_seconds=60))
+            return await provider.estimate(
+                destination=Destination(
+                    stable_id="athens-ath",
+                    name="Athens",
+                    country="Greece",
+                    airport="ATH",
+                    lat=37.98,
+                    lon=23.72,
+                ),
+                check_in=date(2027, 1, 18),
+                check_out=date(2027, 1, 25),
+                travelers=2,
+                nights=7,
+                preferences=HotelPreferences(min_rating=4.5, free_cancellation=True),
+            )
+
+    quote = asyncio.run(run())
+
+    assert quote is not None
+    assert captured["rating"] == "9"  # 4.5+ maps to Google Hotels rating=9
+    assert captured["free_cancellation"] == "true"
+    assert "rating 4.5+" in quote.limitations[-1]
+
+
+def test_hotels_excludes_rentals_by_default():
+    payload = {
+        "properties": [
+            {
+                "name": "Only Rental",
+                "type": "vacation rental",
+                "total_rate": {"extracted_lowest": 400},
+                "rate_per_night": {"extracted_lowest": 57},
+            }
+        ]
+    }
+
+    async def run():
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+        async with httpx.AsyncClient(transport=transport) as client:
+            from app.providers.serpapi_hotels import SerpApiHotelsProvider
+
+            provider = SerpApiHotelsProvider("key", client=client, cache=TTLCache(ttl_seconds=60))
+            return await provider.estimate(
+                destination=Destination(
+                    stable_id="athens-ath",
+                    name="Athens",
+                    country="Greece",
+                    airport="ATH",
+                    lat=37.98,
+                    lon=23.72,
+                ),
+                check_in=date(2027, 1, 18),
+                check_out=date(2027, 1, 25),
+                travelers=2,
+                nights=7,
+            )
+
+    assert asyncio.run(run()) is None

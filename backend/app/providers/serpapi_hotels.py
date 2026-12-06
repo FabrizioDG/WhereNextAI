@@ -6,13 +6,14 @@ from typing import Any
 
 import httpx
 
-from app.models.schemas import Destination
+from app.models.schemas import Destination, HotelPreferences
 from app.providers.cache import CacheBackend, TTLCache, cache_key
 from app.providers.http import ProviderError, get_json
 
 SERPAPI_URL = "https://serpapi.com/search"
 HOTELS_CACHE_TTL = 6 * 3600
 HOTELS_CACHE = TTLCache(ttl_seconds=HOTELS_CACHE_TTL)
+RATING_FILTERS = {3.5: 7, 4.0: 8, 4.5: 9}
 
 
 @dataclass
@@ -53,7 +54,9 @@ class SerpApiHotelsProvider:
         check_out: date,
         travelers: int,
         nights: int,
+        preferences: HotelPreferences | None = None,
     ) -> LodgingQuote | None:
+        preferences = preferences or HotelPreferences()
         params = {
             "engine": "google_hotels",
             "q": f"{destination.name}, {destination.country}",
@@ -65,12 +68,35 @@ class SerpApiHotelsProvider:
             "gl": "it",
             "sort_by": 3,
         }
+        if preferences.min_rating is not None:
+            params["rating"] = RATING_FILTERS[preferences.min_rating]
+        if preferences.free_cancellation:
+            params["free_cancellation"] = True
+
         data = await self._fetch(params)
         if data.get("error"):
             raise ProviderError(f"Google Hotels: {data['error']}")
 
+        filter_notes: list[str] = []
+        if preferences.min_rating is not None:
+            filter_notes.append(f"rating {preferences.min_rating:g}+")
+        if preferences.free_cancellation:
+            filter_notes.append("free cancellation")
+        if not preferences.include_vacation_rentals:
+            filter_notes.append("hotels only")
+
         quotes: list[LodgingQuote] = []
         for property_ in data.get("properties") or []:
+            property_type = property_.get("type")
+            if not preferences.include_vacation_rentals and property_type != "hotel":
+                continue
+            overall_rating = property_.get("overall_rating")
+            if (
+                preferences.min_rating is not None
+                and isinstance(overall_rating, (int, float))
+                and float(overall_rating) < preferences.min_rating
+            ):
+                continue
             total_rate = property_.get("total_rate") or {}
             nightly_rate = property_.get("rate_per_night") or {}
             total = total_rate.get("extracted_lowest")
@@ -82,30 +108,31 @@ class SerpApiHotelsProvider:
             source = ((property_.get("prices") or [{}])[0] or {}).get("source")
             link = property_.get("link")
             source_url = link if isinstance(link, str) and link.startswith("https://") else None
+            limitations = [
+                "One unit quoted for the requested occupancy; room capacity and "
+                "number of rooms are not verified.",
+                "Taxes and fees may be excluded; check the provider before booking.",
+            ]
+            if filter_notes:
+                limitations.append(f"Applied hotel filters: {', '.join(filter_notes)}.")
             quotes.append(
                 LodgingQuote(
                     property_name=str(property_.get("name") or "Unknown property"),
-                    property_type=property_.get("type"),
+                    property_type=property_type,
                     total=round(float(total), 2),
                     nightly=round(float(nightly), 2) if nightly is not None else None,
                     currency="EUR",
                     fetched_at=datetime.now(UTC),
                     source_url=source_url,
                     source_label=source,
-                    limitations=[
-                        "One unit quoted for the requested occupancy; room capacity and "
-                        "number of rooms are not verified.",
-                        "Taxes and fees may be excluded; check the provider before booking.",
-                        "Vacation rentals are included when they are the cheapest option.",
-                    ],
+                    limitations=limitations,
                 )
             )
 
         if not quotes:
             return None
 
-        hotels = [quote for quote in quotes if quote.property_type == "hotel"]
-        return min(hotels or quotes, key=lambda quote: quote.total)
+        return min(quotes, key=lambda quote: quote.total)
 
     async def _fetch(self, params: dict[str, Any]) -> dict[str, Any]:
         key = cache_key("serpapi_hotels_v1", params)

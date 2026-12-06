@@ -8,6 +8,7 @@ import pytest
 from app.config import Settings
 from app.models.schemas import Candidate, ClimateSummary, Destination, FlightOffer, SearchRequest
 from app.providers.base import ProviderResult
+from app.providers.serpapi_hotels import LodgingQuote
 from app.services.discovery import LiveProvidersUnavailable, run_search
 from app.services.usage import SerpApiUsage
 
@@ -128,7 +129,125 @@ def test_live_search_filters_out_wrong_duration():
 
     assert response.candidates == []
     assert response.meta.filtered["outside_duration"] == 1
-    assert any("No itineraries passed" in warning for warning in response.meta.warnings)
+    assert response.meta.no_results_reason is not None
+    assert "hard filters" in response.meta.no_results_reason
+    assert "outside 3–7 nights" in response.meta.no_results_reason
+
+
+def test_live_search_keeps_provider_no_results_reason():
+    class EmptyDiscovery:
+        name = "empty_discovery"
+        calls = 0
+
+        async def search(self, request: SearchRequest) -> ProviderResult:
+            return ProviderResult(
+                candidates=[],
+                provider_calls=0,
+                no_results_reason="Dates are outside the provider horizon.",
+            )
+
+    response = asyncio.run(
+        run_search(
+            build_request(),
+            live_settings(),
+            discovery=EmptyDiscovery(),
+            climate=FakeClimate(),
+        )
+    )
+
+    assert response.candidates == []
+    assert response.meta.no_results_reason == "Dates are outside the provider horizon."
+
+
+def test_live_search_falls_back_to_flights_outside_explore_horizon():
+    class BeyondHorizon:
+        name = "serpapi_google_travel_explore"
+        calls = 0
+
+        async def search(self, request: SearchRequest) -> ProviderResult:
+            return ProviderResult(
+                candidates=[],
+                provider_calls=0,
+                warnings=["Explore covers six months."],
+                no_results_reason="Outside horizon.",
+                out_of_horizon=True,
+            )
+
+    class Flights:
+        name = "serpapi_google_flights"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def confirm(
+            self, *, origins, destination, departure_date, return_date, travelers
+        ) -> FlightOffer:
+            self.calls += 1
+            return FlightOffer(
+                origin=", ".join(origins),
+                destination=destination.airport,
+                departure_date=departure_date,
+                return_date=return_date,
+                duration_minutes=165,
+                stops=0,
+                price=120,
+                party_size=travelers,
+                provider=self.name,
+                fetched_at=datetime.now(UTC),
+            )
+
+    class Hotels:
+        name = "serpapi_google_hotels"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def estimate(self, **kwargs) -> LodgingQuote:
+            self.calls += 1
+            return LodgingQuote(
+                property_name="Hotel Example",
+                property_type="hotel",
+                total=300,
+                nightly=50,
+                currency="EUR",
+                fetched_at=datetime.now(UTC),
+                source_url="https://example.com/hotel",
+                source_label="Official site",
+                limitations=[],
+            )
+
+    flights = Flights()
+    hotels = Hotels()
+    response = asyncio.run(
+        run_search(
+            build_request(),
+            live_settings(),
+            discovery=BeyondHorizon(),
+            climate=FakeClimate(),
+            flights=flights,
+            hotels=hotels,
+        )
+    )
+
+    assert len(response.candidates) == 11  # 14-call cap minus 3 reserved hotel estimates
+    assert response.meta.discovery_mode == "flights_curated"
+    assert len(response.meta.shortlist) == 3
+    assert flights.calls == 11  # one lookup per destination, no confirmation call
+    assert hotels.calls == 3
+    assert response.meta.provider_calls == 16  # 11 flights + 3 hotels + 2 fake climate
+    assert response.meta.provider_calls_by_provider == {
+        "serpapi_google_flights": 11,
+        "fake_climate": 2,
+        "serpapi_google_hotels": 3,
+    }
+    assert any("curated" in warning for warning in response.meta.warnings)
+    for candidate in response.candidates:
+        assert candidate.flight is not None
+        assert candidate.flight.provider == "serpapi_google_flights"
+    shortlisted = [candidate for candidate in response.candidates if candidate.shortlisted]
+    assert shortlisted
+    assert all(candidate.cost is not None for candidate in shortlisted)
+    assert all(candidate.cost.flight == 120 for candidate in shortlisted if candidate.cost)
 
 
 def test_live_search_without_key_raises_clear_error():

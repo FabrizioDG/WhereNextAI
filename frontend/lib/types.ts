@@ -1,4 +1,11 @@
 export type DataMode = "fixture" | "live";
+export type BudgetScope = "flights" | "flights_and_lodging";
+
+export interface HotelPreferences {
+  min_rating: 3.5 | 4.0 | 4.5 | null;
+  free_cancellation: boolean;
+  include_vacation_rentals: boolean;
+}
 
 export interface WeightConfig {
   budget: number;
@@ -16,6 +23,8 @@ export interface SearchRequest {
   duration_max: number;
   travelers: number;
   budget_per_person_eur: number;
+  budget_scope: BudgetScope;
+  hotel_preferences: HotelPreferences;
   max_flight_hours: number;
   interests: string[];
   climate_preferences: string[];
@@ -32,6 +41,7 @@ export interface SearchDefaults {
   duration_max: number;
   travelers: number;
   budget: number;
+  budget_scope: BudgetScope;
   max_flight_hours: number;
   interests: string;
 }
@@ -100,7 +110,7 @@ export interface Candidate {
   climate: ClimateSummary | null;
   cost: CostEstimate | null;
   shortlisted: boolean;
-  budget_verdict: "over" | "unknown" | null;
+  budget_verdict: "within" | "over" | "unknown" | null;
   score: number | null;
   component_scores: Record<string, number> | null;
   score_coverage: number | null;
@@ -111,9 +121,12 @@ export interface SearchMeta {
   provider_calls: number;
   provider_calls_by_provider: Record<string, number>;
   serpapi_monthly_used: number | null;
+  budget_scope: BudgetScope;
   shortlist: string[];
   candidate_limit: number;
+  discovery_mode: "explore" | "flights_curated" | "fixture" | null;
   filtered: Record<string, number>;
+  no_results_reason: string | null;
   warnings: string[];
 }
 

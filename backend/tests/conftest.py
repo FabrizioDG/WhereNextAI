@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import os
 from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app
+# Tests must be deterministic and offline regardless of the developer's `.env`.
+# The live path is covered by tests that inject fake providers or override settings.
+os.environ["DATA_MODE"] = "fixture"
+
+from app.main import app  # noqa: E402
 
 
 @pytest.fixture

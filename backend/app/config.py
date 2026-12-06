@@ -39,6 +39,9 @@ class Settings(BaseSettings):
 
     # Engineering limits per run, not provider quotas.
     max_travel_provider_requests: int = 10
+    # Far-window searches have no Explore discovery; each candidate costs a Flights lookup,
+    # so the run budget is higher. 10 lookups + 3 hotel estimates stays inside this cap.
+    max_far_window_requests: int = 14
     max_tavily_calls: int = 12
     max_deep_research_destinations: int = 3
     max_llm_calls_per_research: int = 5

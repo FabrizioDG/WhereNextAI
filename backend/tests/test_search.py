@@ -19,6 +19,7 @@ def test_search_returns_complete_fixture_candidates(client, search_payload):
     assert response.status_code == 200
     body = response.json()
     assert body["mode"] == "fixture"
+    assert body["meta"]["discovery_mode"] == "fixture"
     assert 10 <= len(body["candidates"]) <= 30
     assert body["meta"]["provider_calls"] == 0
     assert body["meta"]["filtered"]["max_flight_duration"] >= 1
@@ -37,7 +38,10 @@ def test_search_returns_complete_fixture_candidates(client, search_payload):
         assert flight["duration_minutes"] <= 5 * 60
         assert flight["fetched_at"].endswith("Z") or "+00:00" in flight["fetched_at"]
 
-    assert any("Budget is not enforced" in warning for warning in body["meta"]["warnings"])
+    assert any(
+        "Fixture mode checks the flight portion" in warning
+        for warning in body["meta"]["warnings"]
+    )
 
 
 def test_search_filters_long_flights_and_keeps_unknown_flight_data(client, search_payload):
@@ -55,6 +59,29 @@ def test_search_filters_long_flights_and_keeps_unknown_flight_data(client, searc
     kotor = next(c for c in body["candidates"] if c["destination"]["stable_id"] == "kotor-me")
     assert kotor["flight"] is None
     assert any("unknown" in warning for warning in kotor["warnings"])
+
+
+def test_search_filters_flights_over_budget(client, search_payload):
+    search_payload["budget_per_person_eur"] = 80
+
+    response = client.post("/api/search", json=search_payload)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["meta"]["filtered"]["over_budget_flights"] > 0
+    for candidate in body["candidates"]:
+        flight = candidate["flight"]
+        if flight is not None:
+            assert flight["price"] is None or flight["price"] <= 80
+
+
+def test_search_rejects_unsupported_hotel_rating(client, search_payload):
+    search_payload["budget_scope"] = "flights_and_lodging"
+    search_payload["hotel_preferences"] = {"min_rating": 4.2}
+
+    response = client.post("/api/search", json=search_payload)
+
+    assert response.status_code == 422
 
 
 def test_search_rejects_inverted_dates(client, search_payload):

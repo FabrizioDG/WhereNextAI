@@ -42,8 +42,10 @@ Source: https://serpapi.com/google-travel-explore-api
   one-adult prices (e.g. Barcelona 64 vs 32, Berlin 76 vs 38). `flight_price` is therefore
   the **total for the requested party**, not per person. The app divides by party size and
   labels the result as an indicative per-person fare.
-- Explore only covers the next six months; month/duration buckets are the only supported
-  way to express dates.
+- Explore only covers the current month plus five; month/duration buckets are the only
+  supported way to express dates. Measured 2026-12-06: `month=6` and later return `400`
+  "`month` must be within the next 6 months: December (12) to May (5)"; the app uses the
+  current month + 5.
 
 ### Google Flights (`engine=google_flights`)
 
@@ -65,6 +67,10 @@ Source: https://serpapi.com/google-flights-api
   `departure_token` returned only `other_flights` (one return leg, ATH→MXP) with the same
   `price 308` and a `booking_token`. One Flights call is enough to confirm the round-trip
   fare; the return call is only needed to pick a return flight.
+- **Horizon is airline-driven (~330 days)**: MXP→MAD 14–28 Aug 2027 returned 13 options
+  (€244 party total) and Oct 2027 returned 11 options, while Nov 14 2027, Dec 2027 and
+  Aug 2028 returned `200` with "Google Flights hasn't returned any results". This is what
+  makes the far-window fallback possible where Explore stops (current month + 5).
 
 ### Google Hotels (`engine=google_hotels`)
 

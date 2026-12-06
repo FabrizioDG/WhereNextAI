@@ -27,6 +27,7 @@ export default function HomePage() {
     duration_max: 7,
     travelers: 2,
     budget: 650,
+    budget_scope: "flights_and_lodging",
     max_flight_hours: 5,
     interests: "food, culture",
   };

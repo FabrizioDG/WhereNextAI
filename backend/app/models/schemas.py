@@ -6,6 +6,15 @@ from typing import Literal, Self
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 DataMode = Literal["fixture", "live"]
+BudgetScope = Literal["flights", "flights_and_lodging"]
+
+
+class HotelPreferences(BaseModel):
+    """Only the hotel filters exposed by Google Hotels through SerpApi."""
+
+    min_rating: Literal[3.5, 4.0, 4.5] | None = None
+    free_cancellation: bool = False
+    include_vacation_rentals: bool = False
 
 
 class WeightConfig(BaseModel):
@@ -32,6 +41,8 @@ class SearchRequest(BaseModel):
     duration_max: int = Field(ge=1, le=60, description="Maximum nights")
     travelers: int = Field(default=1, ge=1, le=20)
     budget_per_person_eur: float = Field(gt=0)
+    budget_scope: BudgetScope = "flights_and_lodging"
+    hotel_preferences: HotelPreferences = Field(default_factory=HotelPreferences)
     max_flight_hours: float = Field(gt=0, le=24)
     interests: list[str] = Field(default_factory=list)
     climate_preferences: list[str] = Field(default_factory=list)
@@ -143,7 +154,7 @@ class Candidate(BaseModel):
     climate: ClimateSummary | None = None
     cost: CostEstimate | None = None
     shortlisted: bool = False
-    budget_verdict: Literal["over", "unknown"] | None = None
+    budget_verdict: Literal["within", "over", "unknown"] | None = None
     score: float | None = None
     component_scores: dict[str, float] | None = None
     score_coverage: float | None = None
@@ -154,9 +165,15 @@ class SearchMeta(BaseModel):
     provider_calls: int = Field(default=0, ge=0)
     provider_calls_by_provider: dict[str, int] = Field(default_factory=dict)
     serpapi_monthly_used: int | None = None
+    budget_scope: BudgetScope = "flights_and_lodging"
     shortlist: list[str] = Field(default_factory=list)
     candidate_limit: int = 30
+    discovery_mode: Literal["explore", "flights_curated", "fixture"] | None = None
     filtered: dict[str, int] = Field(default_factory=dict)
+    no_results_reason: str | None = Field(
+        default=None,
+        description="Specific, user-facing explanation when no candidate could be returned.",
+    )
     warnings: list[str] = Field(default_factory=list)
 
 

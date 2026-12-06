@@ -25,6 +25,7 @@ frontend/public/maplibre-gl-worker.mjs
 
 # Local tooling scratch space
 .tools/
+_scratch/
 
 # Local data and artifacts
 data/

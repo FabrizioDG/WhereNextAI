@@ -5,9 +5,10 @@ trip length, budget and interests, WhereNext suggests where to go next — and i
 about what is measured, estimated or still unknown.
 
 **Status: P2 core complete.** Live discovery, historical climate, deterministic ranking,
-shortlist fare/hotel confirmation, known-cost comparison, MapLibre map and a persistent
-SQLite cache work end-to-end. Destination detail pages, climate charts, daily spending and
-deep research/chat remain (see [docs/PLAN.md](docs/PLAN.md)).
+shortlist fare/hotel confirmation, selectable budget scope, known-cost comparison, MapLibre
+map, a persistent SQLite cache and a far-window Google Flights fallback work end-to-end.
+Destination detail pages, climate charts, daily living/meal costs and deep research/chat
+remain (see [docs/PLAN.md](docs/PLAN.md)).
 
 ![WhereNext AI live results with map, shortlist comparison and ranked cards](docs/screenshot-p2-live.png)
 
@@ -26,8 +27,13 @@ Fixture mode, no keys required:
   - Open-Meteo historical climate for the departure month across three sample years.
   - Deterministic weighted ranking; missing data excluded and weights renormalized.
   - Top 3 shortlist with Google Flights fare re-check and Google Hotels estimate.
-  - Per-person known costs (confirmed flight + one lodging unit ÷ travellers), freshness,
-    completeness and a conservative over-budget verdict.
+  - **Selectable budget scope**: flights only, or flights + one lodging unit, with hotel
+    filters (minimum rating 3.5/4.0/4.5, free cancellation, hotels only by default).
+  - Far-window fallback: if the dates are beyond Explore's six-month window, bounded Google
+    Flights lookups on a curated 17-airport list produce date-specific candidates (labelled
+    "Flights fallback", narrower coverage).
+  - Per-person known costs with scope-aware verdicts (`within`/`over`/`unknown`), freshness
+    and completeness labels.
   - MapLibre map and a comparison table.
 - **Local weight sliders**: changing weights re-ranks candidates in the browser without any
   API call.
@@ -36,8 +42,8 @@ Fixture mode, no keys required:
 - **Transparency**: score coverage, filter counts, provider calls, SerpApi monthly usage,
   timestamps, limitations and "what this does not tell you".
 
-Not implemented yet: destination detail pages with monthly climate charts, daily spending,
-complete cost state, true budget filtering, deep research, chat, PostgreSQL.
+Not implemented yet: destination detail pages with monthly climate charts, daily
+living/meal costs (future Tavily research), a complete trip budget, deep research and chat.
 
 ## Quickstart (fixture mode)
 
@@ -135,6 +141,12 @@ searches for the same destination/month/year tuple make **zero** Open-Meteo call
   "duration_max": 7,
   "travelers": 2,
   "budget_per_person_eur": 650,
+  "budget_scope": "flights_and_lodging",
+  "hotel_preferences": {
+    "min_rating": 4.0,
+    "free_cancellation": false,
+    "include_vacation_rentals": false
+  },
   "max_flight_hours": 5,
   "interests": ["food", "culture"],
   "climate_preferences": [],
@@ -144,7 +156,7 @@ searches for the same destination/month/year tuple make **zero** Open-Meteo call
 
 Response: `mode`, `generated_at`, `candidates[]` (destination, flight, climate, cost, score,
 component scores, coverage, shortlist flag, budget verdict, warnings) and `meta` (shortlist
-IDs, provider calls by provider, SerpApi monthly usage, filter counts, warnings).
+IDs, budget scope, provider calls by provider, SerpApi monthly usage, filter counts, warnings).
 
 Validation: dates ordered, min nights fit in the window, departure not in the past, max
 flight time positive, at least one positive weight.
@@ -164,15 +176,27 @@ Default weights: budget 35%, climate 25%, interests 20%, logistics 10%, context 
 Missing components are excluded and remaining weights renormalized; coverage is shown per
 card. The shortlist uses the top 3 by score before cost confirmation.
 
-Known costs are per person and round trip:
+### Budget scope
+
+`budget_scope` decides what the per-person cap is compared with:
+
+| Scope | Budget check | Lodging fetched? |
+|---|---|---|
+| `flights_and_lodging` (default) | confirmed round-trip flight + one lodging unit ÷ travellers | yes, with optional rating/free-cancellation filters |
+| `flights` | confirmed round-trip flight only | no (shortlist costs flight only) |
+
+Flights above the budget are filtered at discovery in both scopes. In
+`flights_and_lodging`, a shortlisted candidate whose known total exceeds the budget is
+removed from the shortlist with a warning. Verdicts are `within`, `over` or `unknown`:
 
 ```
-known total = confirmed flight + (one accommodation unit ÷ travellers)
+flights:             known total = flight per person
+flights_and_lodging: known total = flight + (one accommodation unit ÷ travellers)
 ```
 
-Completeness is `partial`; daily spending, taxes and bags are **not** included. The budget
-verdict is `over` only when known costs already exceed the budget, otherwise `unknown` — the
-app never claims a trip is within budget.
+Daily spending is **not** included. `within` means within the selected scope, not within the
+full trip cost; the UI labels it accordingly. A future third scope will add daily
+living/meal costs researched with Tavily and only then claim a complete trip budget.
 
 ## Architecture
 
@@ -211,9 +235,10 @@ npm run lint
 npm run build
 ```
 
-Current results: **30 backend tests**, typecheck/lint/build pass, and the production build is
-smoke-tested in headless Chrome in fixture and live modes, including the map, shortlist
-comparison and local weight-slider re-rank. Details in [docs/PROGRESS.md](docs/PROGRESS.md).
+Current results: **46 backend tests**, typecheck/lint/build pass, and the production build is
+smoke-tested in headless Chrome in fixture and live modes, including the map, both budget
+scopes, hotel filters, shortlist comparison and local weight-slider re-rank. Details in
+[docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Provider and cost limits
 
@@ -233,15 +258,21 @@ Measured contracts and limits: [docs/PROVIDERS.md](docs/PROVIDERS.md).
 
 - **Fares are indicative** sample itineraries, not confirmed quotes; shortlisted fares are
   re-checked on the sample dates but availability, taxes and bags remain unverified.
-- **Known costs only**: daily spending is missing, so no total is "complete" and budget is
-  only checked conservatively.
+- **Budget scope is partial by design**: `flights` checks flight only; `flights_and_lodging`
+  checks flight + one lodging unit. Daily living/meal spending is missing, so no total is a
+  complete trip budget and "within" refers only to the selected scope.
 - **Shortlist is 3**, not 5, to stay inside the 10-call per-run budget; there is no separate
   destination page or climate chart yet.
+- **Hotel filters** are limited to what Google Hotels exposes: rating thresholds 3.5/4.0/4.5,
+  free cancellation and hotels-only vs rentals. Room capacity and taxes are not verified.
 - **Climate is a historical monthly average** for the departure month using a comfort
   heuristic; climate preferences are not interpreted.
 - **Interest coverage is partial**: only 17 curated airport profiles; other destinations show
   "No interest profile" and lower coverage.
 - **Occupancy**: one lodging unit for the party; multiple rooms/children are not modelled.
+- **Explore horizon**: live discovery covers the current month plus five; later windows use
+  the bounded Google Flights fallback (11 curated lookups, one sample stay length) and are
+  labelled "Flights fallback" with narrower coverage.
 - **Map basemap** is MapLibre demo tiles (Natural Earth) for development; a production
   basemap is a P4 decision.
 - **Schema**: SQLite tables are created with `create_all`; Alembic migrations are pending.

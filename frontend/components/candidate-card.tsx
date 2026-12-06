@@ -1,4 +1,4 @@
-import type { ClimateSummary } from "@/lib/types";
+import type { BudgetScope, ClimateSummary } from "@/lib/types";
 import type { RankedCandidate } from "@/lib/scoring";
 import { formatDate, formatDateTime, formatPrice } from "@/lib/format";
 
@@ -47,9 +47,11 @@ function ScoreBadge({ score, coverage }: { score: number | null; coverage: numbe
 export function CandidateCard({
   entry,
   mode,
+  budgetScope,
 }: {
   entry: RankedCandidate;
   mode: "fixture" | "live";
+  budgetScope: BudgetScope;
 }) {
   const { candidate, score, coverage } = entry;
   const { destination, flight, climate, warnings, component_scores, cost } = candidate;
@@ -115,11 +117,11 @@ export function CandidateCard({
         </div>
       </div>
 
-      {candidate.shortlisted && cost ? (
+      {cost ? (
         <div className="mt-3 rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-3">
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-[9px] uppercase tracking-wider text-emerald-300/80">
-              Known total / person
+              {budgetScope === "flights" ? "Flight cost / person" : "Known total / person"}
             </span>
             <span className="text-base font-semibold text-emerald-300">
               {formatPrice(cost.total_min)}
@@ -127,19 +129,29 @@ export function CandidateCard({
           </div>
           <p className="mt-1 text-[10px] leading-relaxed text-stone-500">
             flight {formatPrice(cost.flight)}
-            {cost.lodging !== null
-              ? ` + ${cost.nights ?? "?"} nights lodging ${formatPrice(cost.lodging)}`
-              : " + lodging unavailable"}
+            {budgetScope === "flights"
+              ? " · lodging excluded from this budget"
+              : cost.lodging !== null
+                ? ` + ${cost.nights ?? "?"} nights lodging ${formatPrice(cost.lodging)}`
+                : " + lodging unavailable"}
           </p>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[10px] text-stone-600">daily spend, taxes, bags excluded</span>
+            <span className="text-[10px] text-stone-600">
+              {budgetScope === "flights"
+                ? "daily spending also excluded"
+                : "daily spending, taxes, bags excluded"}
+            </span>
             {candidate.budget_verdict === "over" ? (
               <span className="rounded-full border border-red-400/30 bg-red-400/10 px-2 py-0.5 text-[9px] text-red-300">
-                Over known budget
+                {budgetScope === "flights" ? "Over flight budget" : "Over known budget"}
+              </span>
+            ) : candidate.budget_verdict === "within" ? (
+              <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[9px] text-emerald-300">
+                {budgetScope === "flights" ? "Within flight budget" : "Within known budget"}
               </span>
             ) : (
               <span className="rounded-full border border-stone-700 px-2 py-0.5 text-[9px] text-stone-500">
-                Budget unverified
+                Budget unknown
               </span>
             )}
           </div>

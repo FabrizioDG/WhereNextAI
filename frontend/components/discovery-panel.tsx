@@ -9,6 +9,7 @@ import { DEFAULT_WEIGHTS, WeightControls } from "@/components/weight-controls";
 import { searchDestinations } from "@/lib/api";
 import { rankCandidates } from "@/lib/scoring";
 import type {
+  BudgetScope,
   SearchDefaults,
   SearchRequest,
   SearchResponse,
@@ -31,6 +32,7 @@ const FILTER_LABELS: Record<string, string> = {
   max_flight_duration: "over the max flight time",
   outside_date_window: "outside the date window",
   outside_duration: "outside the trip length",
+  over_budget_flights: "over the flight budget",
   over_candidate_limit: "beyond the candidate limit",
 };
 
@@ -65,6 +67,7 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [weights, setWeights] = useState<WeightConfig>(DEFAULT_WEIGHTS);
+  const [budgetScope, setBudgetScope] = useState<BudgetScope>(defaults.budget_scope);
 
   const ranked = useMemo(
     () => (response ? rankCandidates(response.candidates, weights) : []),
@@ -92,6 +95,7 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
+    const minRating = String(formData.get("hotel_min_rating") ?? "");
     const payload: SearchRequest = {
       origin_airports: String(formData.get("origins") ?? "")
         .split(",")
@@ -103,6 +107,12 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
       duration_max: Number(formData.get("duration_max")),
       travelers: Number(formData.get("travelers")),
       budget_per_person_eur: Number(formData.get("budget")),
+      budget_scope: budgetScope,
+      hotel_preferences: {
+        min_rating: minRating ? (Number(minRating) as 3.5 | 4.0 | 4.5) : null,
+        free_cancellation: formData.get("hotel_free_cancellation") === "on",
+        include_vacation_rentals: formData.get("hotel_include_rentals") === "on",
+      },
       max_flight_hours: Number(formData.get("max_flight_hours")),
       interests: String(formData.get("interests") ?? "")
         .split(",")
@@ -153,7 +163,7 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
               className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
             />
           </Field>
-          <Field label="Earliest departure">
+          <Field label="Earliest departure" hint="Live discovery covers about the next 6 months">
             <input
               type="date"
               name="earliest_departure"
@@ -227,7 +237,18 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
               className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
             />
           </Field>
-          <Field label="Interests" hint="Comma separated" className="lg:col-span-3">
+          <Field label="Budget covers" hint="What the cap is compared with">
+            <select
+              name="budget_scope"
+              value={budgetScope}
+              onChange={(event) => setBudgetScope(event.target.value as BudgetScope)}
+              className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
+            >
+              <option value="flights_and_lodging">Flights + lodging</option>
+              <option value="flights">Flights only</option>
+            </select>
+          </Field>
+          <Field label="Interests" hint="Comma separated" className="lg:col-span-2">
             <input
               name="interests"
               defaultValue={defaults.interests}
@@ -235,6 +256,48 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
               className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
             />
           </Field>
+          {budgetScope === "flights_and_lodging" ? (
+            <>
+              <Field label="Hotel min rating" hint="Only Google Hotels-supported thresholds">
+                <select
+                  name="hotel_min_rating"
+                  defaultValue=""
+                  className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
+                >
+                  <option value="">Any rating</option>
+                  <option value="3.5">3.5+</option>
+                  <option value="4">4.0+</option>
+                  <option value="4.5">4.5+</option>
+                </select>
+              </Field>
+              <div className="sm:col-span-2 lg:col-span-3">
+                <span className="text-xs font-medium uppercase tracking-wider text-stone-500">
+                  Hotel requirements
+                </span>
+                <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2">
+                  <label className="flex items-center gap-2 text-xs text-stone-400">
+                    <input
+                      type="checkbox"
+                      name="hotel_free_cancellation"
+                      className="h-3.5 w-3.5 accent-emerald-400"
+                    />
+                    Free cancellation
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-stone-400">
+                    <input
+                      type="checkbox"
+                      name="hotel_include_rentals"
+                      className="h-3.5 w-3.5 accent-emerald-400"
+                    />
+                    Include vacation rentals
+                  </label>
+                  <span className="text-[10px] text-stone-600">
+                    Hotels only by default; these filters are sent to Google Hotels.
+                  </span>
+                </div>
+              </div>
+            </>
+          ) : null}
         </div>
 
         <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -292,6 +355,11 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
               >
                 {isLive ? "Live data" : "Fixture data"}
               </span>
+              {response.meta.discovery_mode === "flights_curated" ? (
+                <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] font-medium text-amber-300">
+                  Flights fallback
+                </span>
+              ) : null}
             </div>
             <p className="text-xs text-stone-500">
               {sampleFlight
@@ -301,10 +369,13 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
           </div>
 
           {ranked.length === 0 ? (
-            <p className="mt-4 rounded-xl border border-stone-800 bg-stone-900/40 px-4 py-6 text-sm text-stone-400">
-              No destinations match these constraints. Widen the date window, flight time or trip
-              length.
-            </p>
+            <div className="mt-4 rounded-xl border border-amber-400/20 bg-amber-400/5 px-4 py-5 text-sm leading-relaxed">
+              <p className="font-medium text-amber-200">No destinations returned</p>
+              <p className="mt-1 text-stone-400">
+                {response.meta.no_results_reason ??
+                  "No destinations match these constraints. Widen the date window, flight time or trip length."}
+              </p>
+            </div>
           ) : (
             <>
               <div className="mt-5 overflow-hidden rounded-2xl border border-stone-800 bg-stone-900/40">
@@ -317,7 +388,12 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
                 </p>
               </div>
 
-              {shortlisted.length > 0 ? <ShortlistTable entries={shortlisted} /> : null}
+              {shortlisted.length > 0 ? (
+                <ShortlistTable
+                  entries={shortlisted}
+                  budgetScope={response.meta.budget_scope}
+                />
+              ) : null}
 
               <div className="mt-6 grid gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
                 <WeightControls weights={weights} onChange={setWeights} />
@@ -327,6 +403,7 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
                       key={entry.candidate.destination.stable_id}
                       entry={entry}
                       mode={response.mode}
+                      budgetScope={response.meta.budget_scope}
                     />
                   ))}
                 </div>

@@ -69,9 +69,10 @@ def build_candidate(price: float = 100, score: float = 80) -> Candidate:
 
 class FakeFlights:
     name = "fake_flights"
-    calls = 1
+    calls = 0
 
     async def confirm(self, **kwargs) -> FlightOffer:
+        self.calls += 1
         departure = date.today() + timedelta(days=30)
         return FlightOffer(
             origin="MXP",
@@ -89,9 +90,10 @@ class FakeFlights:
 
 class FakeHotels:
     name = "fake_hotels"
-    calls = 1
+    calls = 0
 
     async def estimate(self, **kwargs) -> LodgingQuote:
+        self.calls += 1
         return LodgingQuote(
             property_name="Hotel Example",
             property_type="hotel",
@@ -107,7 +109,7 @@ class FakeHotels:
 
 def test_shortlist_builds_per_person_known_costs_and_budget_verdict():
     candidate = build_candidate()
-    request = build_request()
+    request = build_request(budget_per_person_eur=500)
 
     result = asyncio.run(
         enrich_shortlist([candidate], request, FakeFlights(), FakeHotels(), size=3)
@@ -125,8 +127,60 @@ def test_shortlist_builds_per_person_known_costs_and_budget_verdict():
     assert candidate.cost.rooms == 1
     assert candidate.cost.completeness == "partial"
     assert candidate.cost.daily_spending_min is None
-    assert candidate.budget_verdict == "over"  # 270 known > 200 budget
+    assert candidate.budget_verdict == "within"  # 270 known <= 500 budget
     assert any("Shortlist" in warning for warning in result.warnings)
+
+
+def test_over_budget_total_is_removed_from_shortlist():
+    candidate = build_candidate()
+    request = build_request(budget_per_person_eur=200)
+
+    result = asyncio.run(
+        enrich_shortlist([candidate], request, FakeFlights(), FakeHotels(), size=3)
+    )
+
+    assert candidate.cost is not None and candidate.cost.total_min == 270
+    assert candidate.budget_verdict == "over"
+    assert candidate.shortlisted is False
+    assert any("Removed from the shortlist" in warning for warning in candidate.warnings)
+    assert any("removed from the shortlist" in warning for warning in result.warnings)
+
+
+def test_flights_only_budget_skips_lodging_and_uses_flight_fare():
+    class TrackingHotels(FakeHotels):
+        summary_calls = 0
+
+        async def estimate(self, **kwargs):
+            self.summary_calls += 1
+            return await super().estimate(**kwargs)
+
+    hotels = TrackingHotels()
+    candidate = build_candidate()
+    request = build_request(budget_per_person_eur=150, budget_scope="flights")
+
+    result = asyncio.run(
+        enrich_shortlist([candidate], request, FakeFlights(), hotels, size=3)
+    )
+
+    assert hotels.summary_calls == 0
+    assert result.hotels_calls == 0
+    assert candidate.cost is not None
+    assert candidate.cost.lodging is None
+    assert candidate.cost.total_min == 120
+    assert candidate.budget_verdict == "within"
+    assert candidate.shortlisted is True
+
+
+def test_confirmed_flight_above_budget_is_removed():
+    candidate = build_candidate(price=90)
+    request = build_request(budget_per_person_eur=100, budget_scope="flights")
+
+    asyncio.run(enrich_shortlist([candidate], request, FakeFlights(), FakeHotels(), size=3))
+
+    assert candidate.flight is not None and candidate.flight.price == 120
+    assert candidate.budget_verdict == "over"
+    assert candidate.shortlisted is False
+    assert any("confirmed flight fare exceeds" in warning for warning in candidate.warnings)
 
 
 def test_missing_hotel_keeps_unknown_total():
@@ -154,7 +208,15 @@ def test_shortlist_does_not_exceed_size_or_use_candidates_without_price():
     no_price = build_candidate(price=None)  # type: ignore[arg-type]
     candidates = [build_candidate(score=90), build_candidate(score=80), no_price]
 
-    asyncio.run(enrich_shortlist(candidates, build_request(), FakeFlights(), FakeHotels(), size=1))
+    asyncio.run(
+        enrich_shortlist(
+            candidates,
+            build_request(budget_per_person_eur=500),
+            FakeFlights(),
+            FakeHotels(),
+            size=1,
+        )
+    )
 
     assert [candidate.shortlisted for candidate in candidates] == [True, False, False]
     assert no_price.cost is None
@@ -212,3 +274,5 @@ def test_live_search_attaches_shortlist_cost_and_meta():
     }
     assert response.candidates[0].cost is not None
     assert response.candidates[0].cost.total_min == 270
+    assert response.meta.budget_scope == "flights_and_lodging"
+    assert response.candidates[0].budget_verdict == "within"

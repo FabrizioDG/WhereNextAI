@@ -10,8 +10,9 @@ demand. It is not a booking platform and it does not sell tours.
 Success = a fresh clone runs in fixture mode with no keys, and live mode works with the
 user's own keys, while the UI always separates measured data, estimates and unknowns.
 
-**Status (2026-12-06): P0, P1 and the P2 core are implemented and verified live. P2
-detail pages/charts and full budget enforcement remain.**
+**Status (2026-12-06): P0, P1 and the P2 core are implemented and verified live, including
+selectable budget scopes and hotel filters. P2 detail pages/charts and the Tavily-based daily
+spending scope remain.**
 
 ## Milestones
 
@@ -52,25 +53,29 @@ detail pages/charts and full budget enforcement remain.**
    (measured: same price before and after the return-leg selection call), so one call per
    destination is enough.
 2. **Google Hotels** estimate per shortlisted destination, for the requested occupancy and
-   the sample dates, using `total_rate`; hotels are preferred over cheaper vacation rentals.
-3. **Cost estimate** per person: confirmed flight + one lodging unit divided by travellers,
-   completeness `partial`, known total only. Daily spending, taxes and bags stay unknown.
+   the sample dates, using `total_rate`; hotels only by default, with optional rating
+   (3.5/4.0/4.5), free cancellation and vacation-rental inclusion.
+3. **Selectable budget scope**: `flights` (flight fare only, no hotel call) or
+   `flights_and_lodging` (flight + one lodging unit). Flights above the budget are filtered
+   at discovery; over-budget totals are removed from the shortlist.
 4. **Comparison table** and shortlist cards with flight/lodging/known total, freshness and a
-   budget verdict. Budget is flagged as "over known budget" only when known costs already
-   exceed it; it is never reported as verified within budget.
+   scope-aware `within`/`over`/`unknown` budget verdict. Daily living spending stays outside
+   both scopes, so no total is presented as a complete trip budget.
 5. **Persistent SQLite cache** for climate summaries (180 days), Explore (1h), Flights (1h)
    and Hotels (6h); repeated searches and restarts reuse stored provider responses.
 6. **Budget guard allocation**: shortlist size is reduced when the remaining per-run call
-   budget cannot cover two calls per destination.
-7. **Tests**: 30 backend tests including SQLite cache reuse across provider instances,
-   Flights/Hotels parsing, cost arithmetic and shortlist integration.
+   budget cannot cover one/two calls per destination (flights-only needs fewer calls).
+7. **Tests**: 46 backend tests including SQLite cache reuse across provider instances,
+   Flights/Hotels parsing, budget scopes, hotel filters, cost arithmetic and shortlist
+   integration.
 
 ### P2 remaining
 
 1. Destination detail pages with climate charts (monthly series, not just the departure
    month) and full cost breakdown.
-2. Daily spending estimate from an allowed source, then a `complete` cost state and true
-   budget filtering.
+2. **Future budget scope (P3)**: research average daily living/meal costs per destination and
+   travel month through Tavily, then compare flight + lodging + daily spending × nights.
+   Only after cited evidence exists can the app claim a complete trip budget.
 3. Occupancy edge cases (multiple rooms, children) and taxes-included hotel rates.
 4. Alembic migrations instead of `create_all` when the schema evolves beyond the cache table.
 

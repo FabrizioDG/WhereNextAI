@@ -1,28 +1,50 @@
+import type { BudgetScope } from "@/lib/types";
 import type { RankedCandidate } from "@/lib/scoring";
 import { formatDate, formatDateTime, formatPrice } from "@/lib/format";
 
-function BudgetBadge({ verdict }: { verdict: "over" | "unknown" | null }) {
+function BudgetBadge({
+  verdict,
+  budgetScope,
+}: {
+  verdict: "within" | "over" | "unknown" | null;
+  budgetScope: BudgetScope;
+}) {
   if (verdict === "over") {
     return (
       <span className="rounded-full border border-red-400/30 bg-red-400/10 px-2 py-0.5 text-[10px] text-red-300">
-        Over known budget
+        {budgetScope === "flights" ? "Over flight budget" : "Over known budget"}
+      </span>
+    );
+  }
+  if (verdict === "within") {
+    return (
+      <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[10px] text-emerald-300">
+        {budgetScope === "flights" ? "Within flight budget" : "Within known budget"}
       </span>
     );
   }
   return (
     <span className="rounded-full border border-stone-700 px-2 py-0.5 text-[10px] text-stone-500">
-      Daily spend excluded
+      Budget unknown
     </span>
   );
 }
 
-export function ShortlistTable({ entries }: { entries: RankedCandidate[] }) {
+export function ShortlistTable({
+  entries,
+  budgetScope,
+}: {
+  entries: RankedCandidate[];
+  budgetScope: BudgetScope;
+}) {
+  const totalHeader = budgetScope === "flights" ? "Flight total pp" : "Known total pp";
+
   return (
     <section className="mt-6 overflow-hidden rounded-2xl border border-emerald-400/20 bg-stone-900/40">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800 px-4 py-3">
         <h3 className="text-sm font-semibold">Shortlist · known costs</h3>
         <p className="text-[10px] text-stone-500">
-          Flight re-checked on the sample dates · one lodging unit per party
+          Budget covers {budgetScope === "flights" ? "flights only" : "flights + one lodging unit"}
         </p>
       </div>
       <div className="overflow-x-auto">
@@ -33,7 +55,7 @@ export function ShortlistTable({ entries }: { entries: RankedCandidate[] }) {
               <th className="px-3 py-2 font-medium">Sample dates</th>
               <th className="px-3 py-2 font-medium text-right">Flight pp</th>
               <th className="px-3 py-2 font-medium text-right">Lodging pp</th>
-              <th className="px-3 py-2 font-medium text-right">Known total pp</th>
+              <th className="px-3 py-2 font-medium text-right">{totalHeader}</th>
               <th className="px-3 py-2 font-medium">Freshness</th>
               <th className="px-3 py-2 font-medium">Budget</th>
             </tr>
@@ -63,8 +85,8 @@ export function ShortlistTable({ entries }: { entries: RankedCandidate[] }) {
                     {formatPrice(cost?.flight)}
                   </td>
                   <td className="px-3 py-3 text-right text-stone-300">
-                    {formatPrice(cost?.lodging)}
-                    {cost?.lodging_nightly != null ? (
+                    {budgetScope === "flights" ? "—" : formatPrice(cost?.lodging)}
+                    {budgetScope !== "flights" && cost?.lodging_nightly != null ? (
                       <p className="text-[10px] text-stone-600">
                         {formatPrice(cost.lodging_nightly)} / night
                       </p>
@@ -78,7 +100,7 @@ export function ShortlistTable({ entries }: { entries: RankedCandidate[] }) {
                     <p>hotel {formatDateTime(cost?.lodging_fetched_at)}</p>
                   </td>
                   <td className="px-3 py-3">
-                    <BudgetBadge verdict={candidate.budget_verdict} />
+                    <BudgetBadge verdict={candidate.budget_verdict} budgetScope={budgetScope} />
                   </td>
                 </tr>
               );
@@ -87,8 +109,9 @@ export function ShortlistTable({ entries }: { entries: RankedCandidate[] }) {
         </table>
       </div>
       <p className="border-t border-stone-800 px-4 py-2 text-[10px] leading-relaxed text-stone-600">
-        Known total = confirmed flight + one accommodation unit divided by travellers. Daily
-        spending, taxes and checked bags are excluded; this is not a verified total.
+        {budgetScope === "flights"
+          ? "Budget total = confirmed round-trip flight per person. Lodging and daily spending are excluded."
+          : "Known total = confirmed flight + one accommodation unit divided by travellers. Daily spending, taxes and checked bags are excluded; this is not a verified total."}
       </p>
     </section>
   );
