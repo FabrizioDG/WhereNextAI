@@ -47,6 +47,10 @@ export function rankCandidates(candidates: Candidate[], weights: WeightConfig): 
       if (a.score === null) return 1;
       if (b.score === null) return -1;
       if (b.score !== a.score) return b.score - a.score;
+      // On a tie, a destination with complete research outranks a provisional one.
+      const provisional =
+        Number(a.candidate.provisional ?? false) - Number(b.candidate.provisional ?? false);
+      if (provisional !== 0) return provisional;
       return (a.candidate.flight?.price ?? 9e9) - (b.candidate.flight?.price ?? 9e9);
     });
 }

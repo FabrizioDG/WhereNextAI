@@ -90,6 +90,14 @@ export function CandidateCard({
               Shortlist
             </span>
           ) : null}
+          {candidate.provisional ? (
+            <span
+              title="Research for this destination is missing or partial: its costs and interests may be incomplete."
+              className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[9px] font-medium uppercase tracking-wider text-amber-300"
+            >
+              Provisional
+            </span>
+          ) : null}
           <ScoreBadge score={score} coverage={coverage} />
         </div>
       </div>

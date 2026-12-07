@@ -3,9 +3,9 @@
 import type { WeightConfig } from "@/lib/types";
 
 const LABELS: Array<{ key: keyof WeightConfig; label: string; note?: string }> = [
-  { key: "budget", label: "Budget", note: "needs total costs (P2)" },
+  { key: "budget", label: "Budget", note: "researched total vs your budget" },
   { key: "climate", label: "Climate", note: "comfort heuristic" },
-  { key: "interests", label: "Interests", note: "curated profiles" },
+  { key: "interests", label: "Interests", note: "researched evidence, curated fallback" },
   { key: "logistics", label: "Logistics", note: "flight time and stops" },
   { key: "context", label: "Context", note: "needs research (P3)" },
 ];
@@ -43,7 +43,7 @@ export function WeightControls({
 
       <div className="mt-4 space-y-4">
         {LABELS.map(({ key, label, note }) => {
-          const disabled = key === "budget" || key === "context";
+          const disabled = key === "context";
           return (
             <div key={key}>
               <div className="flex items-baseline justify-between gap-2">
@@ -76,8 +76,9 @@ export function WeightControls({
       </div>
 
       <p className="mt-4 border-t border-stone-800 pt-3 text-[10px] leading-relaxed text-stone-600">
-        Missing components are excluded and the remaining weights are renormalized. Budget and
-        context stay disabled until cost estimates and research evidence exist.
+        Missing components are excluded and the remaining weights are renormalized. Budget only
+        appears when the researched total is known (it needs a flight fare plus lodging and, in
+        the full scope, daily spending); context stays disabled until research evidence feeds it.
       </p>
     </aside>
   );

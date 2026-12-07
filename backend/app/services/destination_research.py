@@ -580,6 +580,12 @@ async def research_candidates(
     totals = ResearchTotals()
     limit = min(researcher.max_destinations, len(candidates))
     if limit <= 0:
+        totals.skipped = len(candidates)
+        for candidate in candidates:
+            candidate.provisional = True
+            candidate.warnings.append(
+                "Destination research skipped: no Tavily budget left for this run."
+            )
         return totals
     semaphore = asyncio.Semaphore(max(1, concurrency))
 
@@ -603,6 +609,7 @@ async def research_candidates(
     results = await asyncio.gather(*(run(candidate) for candidate in candidates[:limit]))
     for candidate, outcome, error in results:
         if error is not None:
+            candidate.provisional = True
             candidate.warnings.append(error)
             continue
         assert outcome is not None
@@ -611,7 +618,10 @@ async def research_candidates(
         totals.llm_tokens += outcome.llm_tokens
         if outcome.report is not None:
             candidate.report = outcome.report
+            candidate.provisional = outcome.report.partial
             totals.researched += 1
+        else:
+            candidate.provisional = True
         if outcome.cached:
             totals.cached += 1
             candidate.warnings.append("Destination research reused from the local database.")
@@ -622,6 +632,7 @@ async def research_candidates(
     if skipped:
         totals.skipped = skipped
         for candidate in candidates[limit:]:
+            candidate.provisional = True
             candidate.warnings.append(
                 "Destination research skipped for this candidate: the per-run budget covers "
                 f"{limit} of {len(candidates)} destinations."

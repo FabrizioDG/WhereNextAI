@@ -150,6 +150,39 @@ export interface CostEstimate {
   assumptions: string[];
 }
 
+export interface InterestFit {
+  interest: string;
+  score: number | null;
+  rationale: string | null;
+}
+
+export interface ReportHighlight {
+  kind: "activity" | "event" | "food";
+  title: string;
+  summary: string | null;
+  event_date: string | null;
+  source_url: string | null;
+}
+
+export interface DestinationReport {
+  stable_id: string;
+  travel_year: number;
+  month: number;
+  version: number;
+  fetched_at: string;
+  partial: boolean;
+  daily_spending_min: number | null;
+  daily_spending_max: number | null;
+  daily_spending_basis: string | null;
+  daily_spending_detail: string | null;
+  lodging_nightly_min: number | null;
+  lodging_nightly_max: number | null;
+  confidence: "low" | "medium" | "high" | null;
+  interest_fit: InterestFit[];
+  highlights: ReportHighlight[];
+  sources: CostSource[];
+}
+
 export interface Candidate {
   destination: Destination;
   flight: FlightOffer | null;
@@ -157,6 +190,11 @@ export interface Candidate {
   climate: ClimateSummary | null;
   monthly_climate: MonthlyClimate[] | null;
   cost: CostEstimate | null;
+  /** Present when the backend researched the destination: costs, interests, highlights. */
+  report?: DestinationReport | null;
+  /** Missing or partial research: ranked below complete candidates on a tie. */
+  provisional?: boolean;
+  interests_source?: "research" | "curated" | null;
   shortlisted: boolean;
   budget_verdict: "within" | "over" | "unknown" | null;
   score: number | null;

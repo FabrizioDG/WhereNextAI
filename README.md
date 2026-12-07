@@ -57,10 +57,10 @@ Continent/country targeting, example Japan (curated Flights fallback):
   returning daily and nightly ranges, a fit score per *free-text* interest, and up to five
   sourced highlights with event dates. Each report is stored in `destination_reports`
   (destination + travel year + month + prompt version, 90 days; partial reports 30) and
-  attached to the candidate, so a repeat search costs no Tavily credits. The full-trip
-  budget already uses the researched ranges; the interest fit and the highlights feed the
-  ranking and the card popup in the next slices. Prices without a supporting snippet, events
-  outside the travel window and unsourced highlights are dropped.
+  attached to the candidate, so a repeat search costs no Tavily credits. The researched cost
+  range feeds the budget weight and the interest fit feeds the interests weight in the initial
+  ranking; the highlights are stored for the card popup in the next slice. Prices without a
+  supporting snippet, events outside the travel window and unsourced highlights are dropped.
 - **Climate preferences and 12-month climatology**: a preference selector (mild / warm and
   dry / hot / cool and dry) is blended into the climate score, and shortlisted cards show a
   12-month comfort strip with the best months and the travel month highlighted. Both use the
@@ -82,8 +82,7 @@ Continent/country targeting, example Japan (curated Flights fallback):
   timestamps, limitations and "what this does not tell you".
 
 Not implemented yet: destination detail pages (the card popup is the current detail view),
-occupancy/multi-room handling, the evaluation suite, per-destination research for every
-candidate, deep research and chat.
+occupancy/multi-room handling, the evaluation suite, deep research and chat.
 
 ## Quickstart (fixture mode)
 
@@ -253,13 +252,16 @@ Default weights: budget 35%, climate 25%, interests 20%, logistics 10%, context 
 | Component | Source |
 |---|---|
 | Climate | historical high/low and wet-day fraction vs a comfort heuristic (ideal daily high 24 °C) |
-| Interests | overlap between requested interests and curated airport profiles |
+| Interests | researched fit per requested interest (0–100 with citations); curated airport tags only when nothing was scored |
 | Logistics | flight duration relative to the max, plus stops |
-| Budget | **estimated for the shortlist only**, from researched full-trip ranges (P2b); still unknown for the 10–30 candidate ranking |
+| Budget | researched total for the selected scope vs the cap: 100 when the whole range fits, `100 × budget / total_min` when it is over, linear in between |
 | Context | **unknown until research evidence exists (P3)** |
 
-Missing components are excluded and remaining weights renormalized; coverage is shown per
-card. The shortlist uses the top 3 by score before cost confirmation.
+Interests come from free text: each requested interest counts, so evidence for one of three is a
+partial match (not a perfect one). Missing components are excluded and the remaining weights
+renormalized; coverage is shown per card. Candidates whose research is missing or partial are
+marked **Provisional** and lose ties against complete ones. The shortlist uses the top 3 by
+score before cost confirmation.
 
 ### Destination scope
 
@@ -297,13 +299,13 @@ full:                estimated total = flight + lodging + (daily spending × nig
 ```
 
 `within` for `flights`/`flights_and_lodging` means within known costs only; the full-trip scope
-is the one that compares the whole holiday estimate. Research costs are persisted in the
-`destination_costs` table (destination + travel month + prompt version) and reused for
-`COST_RESEARCH_TTL_DAYS`; the response marks research reuse and failures as warnings.
-Estimates are ranges with sources and confidence, never quotes, and taxes/bags may be missing.
-The initial 10–30 candidate ranking still scores only climate/interests/logistics: researching
-costs for every candidate would cost too many Tavily credits, so the full-trip cap applies to
-the shortlist (and the flight cap to discovery).
+is the one that compares the whole holiday estimate. Research is persisted per destination in the
+`destination_reports` table (destination + travel year + month + prompt version) and reused for
+`COST_RESEARCH_TTL_DAYS`; the response marks research reuse and failures as warnings. Estimates
+are ranges with sources and confidence, never quotes, and taxes/bags may be missing. Every
+candidate the per-run budget covers is researched before scoring, which is what lets the budget
+weight and the researched interests shape the initial 10–30 candidate ranking; candidates beyond
+that budget are labelled Provisional and scored without those components.
 
 ## Architecture
 
@@ -405,11 +407,11 @@ Flight-provider alternatives to SerpApi, compared: [docs/FLIGHT_PROVIDER_OPTIONS
   research lodging come from web snippets and an LLM extraction, can be wide or stale, and
   carry `low`/`medium`/`high` confidence plus sources. Exactly one lodging unit is assumed;
   taxes, fees, bags and incidentals may be missing. A failed or partial report leaves totals
-  `partial`/`unknown` instead of guessing, and candidates the per-run budget cannot cover are
-  labelled as unresearched. The ranking does not score budget or the researched interest fit
-  yet; that wiring is the next slice. Tavily usage is charged to the monthly counter before
-  the call; DeepSeek has a per-run call cap plus the account balance in the usage strip.
-  Research queries contain the destination, country and month, never personal data.
+  `partial`/`unknown` instead of guessing, and the candidate is marked Provisional with the
+  budget/interests components missing (renormalized, not faked). Tavily usage is charged to the
+  monthly counter before the call; DeepSeek has a per-run call cap plus the account balance in
+  the usage strip. Research queries contain the destination, country and month, never personal
+  data.
 - **Usage is partly account-wide**: the official DeepSeek API exposes only
   `GET /user/balance`, not total spend; the dashboard total includes other tools (such as the
   coding harness). The strip shows that balance; DeepSeek token counts remain per-search
@@ -421,9 +423,9 @@ Flight-provider alternatives to SerpApi, compared: [docs/FLIGHT_PROVIDER_OPTIONS
   free cancellation and hotels-only vs rentals. Room capacity and taxes are not verified.
 - **Climate**: monthly values are historical averages, not forecasts; the preference tokens are
   a small fixed vocabulary (mild/warm/hot/cool/dry) and unknown tokens are ignored.
-- **Interest coverage is partial**: the score still uses the 17 curated airport profiles and
-  exact tag overlap; the researched per-interest fit is stored and attached to the candidate
-  but not scored yet.
+- **Interest coverage is partial**: the score uses the researched per-interest fit when the
+  snippets support it and falls back to the 17 curated airport profiles otherwise; a requested
+  interest with no evidence counts as no match within a scored component.
 - **Occupancy**: one lodging unit for the party; multiple rooms/children are not modelled.
 - **Explore horizon**: live discovery covers the current month plus five; later windows use
   the bounded Google Flights fallback (11 curated lookups, one sample stay length) and are

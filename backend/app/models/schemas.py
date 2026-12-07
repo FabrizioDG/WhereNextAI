@@ -277,6 +277,9 @@ class Candidate(BaseModel):
     monthly_climate: list[MonthlyClimate] | None = None
     cost: CostEstimate | None = None
     report: DestinationReport | None = None
+    # True when research is missing or partial: ranked below complete candidates on a tie.
+    provisional: bool = False
+    interests_source: Literal["research", "curated"] | None = None
     shortlisted: bool = False
     budget_verdict: Literal["within", "over", "unknown"] | None = None
     score: float | None = None

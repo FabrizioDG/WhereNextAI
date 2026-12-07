@@ -385,3 +385,43 @@ def _budget_verdict(cost: CostEstimate, request: SearchRequest) -> str:
         return "within"
     # The range straddles the cap: honest "unknown", not a guess.
     return "unknown"
+
+
+def budget_range(
+    candidate: Candidate, request: SearchRequest
+) -> tuple[float, float] | None:
+    """Per-person best/worst total for the selected budget scope, or None if a cost is unknown.
+
+    Ranking-only: same arithmetic as `_build_cost`/`_budget_verdict`, but it runs before the
+    shortlist confirmation and reads the researched report. Unknown mandatory costs keep the
+    component unknown instead of guessing.
+    """
+    flight = candidate.flight
+    if flight is None or flight.price is None:
+        return None
+    if request.budget_scope == "flights":
+        return flight.price, flight.price
+
+    report = candidate.report
+    if report is None:
+        return None
+    nights = (flight.return_date - flight.departure_date).days
+    if nights <= 0:
+        return None
+    lodging_min = report.lodging_nightly_min
+    lodging_max = report.lodging_nightly_max
+    if lodging_min is None or lodging_max is None:
+        return None
+
+    travellers = max(1, request.travelers)
+    # One lodging unit for the party, split per person, like the shortlist estimate.
+    total_min = flight.price + lodging_min * nights / travellers
+    total_max = flight.price + lodging_max * nights / travellers
+    if request.budget_scope == "full":
+        daily_min = report.daily_spending_min
+        daily_max = report.daily_spending_max
+        if daily_min is None or daily_max is None:
+            return None
+        total_min += daily_min * nights
+        total_max += daily_max * nights
+    return round(total_min, 2), round(total_max, 2)

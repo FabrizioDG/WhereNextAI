@@ -6,7 +6,9 @@ from app.models.schemas import (
     Candidate,
     ClimateSummary,
     Destination,
+    DestinationReport,
     FlightOffer,
+    InterestFit,
     SearchRequest,
 )
 from app.services.scoring import score_candidates
@@ -127,3 +129,125 @@ def test_ranking_orders_by_score_and_keeps_unknown_last():
 
     assert [candidate.destination.stable_id for candidate in candidates] == ["good", "unknown"]
     assert good.score is not None and unknown.score is None
+
+
+def build_report(
+    *,
+    daily: tuple[float, float] | None = (30, 50),
+    lodging: tuple[float, float] | None = (40, 60),
+    fits: list[InterestFit] | None = None,
+) -> DestinationReport:
+    return DestinationReport(
+        stable_id="report",
+        travel_year=2027,
+        month=8,
+        version=1,
+        fetched_at=datetime.now(UTC),
+        daily_spending_min=daily[0] if daily else None,
+        daily_spending_max=daily[1] if daily else None,
+        lodging_nightly_min=lodging[0] if lodging else None,
+        lodging_nightly_max=lodging[1] if lodging else None,
+        interest_fit=fits or [],
+    )
+
+
+def test_budget_component_uses_the_researched_total_for_the_scope():
+    # Flight 100, 4 nights, 2 travellers, lodging 40-60/room/night, daily 30-50 pp.
+    # full: total 300-420; flights_and_lodging: 180-220.
+    candidate = build_candidate(
+        stable_id="totals", climate=None, interests=["food"], flight=True
+    )
+    candidate.report = build_report()
+    request = build_request(budget_scope="full", budget_per_person_eur=650)
+    score_candidates([candidate], request)
+    assert candidate.component_scores is not None
+    assert candidate.component_scores["budget"] == 100.0  # the whole range fits
+
+    candidate = build_candidate(
+        stable_id="straddle", climate=None, interests=["food"], flight=True
+    )
+    candidate.report = build_report()
+    # Flight 100 + 4 nights: total 300-420; 360 sits halfway through the range.
+    score_candidates([candidate], build_request(budget_scope="full", budget_per_person_eur=360))
+    # (360 - 300) / (420 - 300) = 0.5
+    assert candidate.component_scores is not None
+    assert candidate.component_scores["budget"] == 50.0
+
+    candidate = build_candidate(
+        stable_id="lodging", climate=None, interests=["food"], flight=True
+    )
+    candidate.report = build_report()
+    score_candidates(
+        [candidate], build_request(budget_scope="flights_and_lodging", budget_per_person_eur=650)
+    )
+    assert candidate.component_scores is not None
+    assert candidate.component_scores["budget"] == 100.0
+
+
+def test_budget_stays_unknown_when_a_mandatory_cost_is_missing():
+    candidate = build_candidate(
+        stable_id="partial-report", climate=None, interests=["food"], flight=True
+    )
+    candidate.report = build_report(daily=None)
+    score_candidates([candidate], build_request(budget_scope="full"))
+    assert "budget" not in (candidate.component_scores or {})
+
+    # The flights scope only needs the fare, which is known.
+    candidate = build_candidate(
+        stable_id="flights-only", climate=None, interests=["food"], flight=True
+    )
+    score_candidates([candidate], build_request(budget_scope="flights"))
+    assert candidate.component_scores == {"interests": 100.0, "budget": 100.0, "logistics": 72.0}
+
+
+def test_interests_come_from_research_and_fall_back_to_curated_tags():
+    researched = build_candidate(
+        stable_id="researched", climate=None, interests=["food"], flight=True
+    )
+    researched.report = build_report(
+        fits=[InterestFit(interest="food", score=80, rationale="Markets.")]
+    )
+    score_candidates([researched], build_request())
+    assert researched.interests_source == "research"
+    assert researched.component_scores is not None
+    assert researched.component_scores["interests"] == 80.0
+
+    curated = build_candidate(
+        stable_id="curated", climate=None, interests=["food"], flight=True
+    )
+    curated.report = build_report(fits=[])
+    score_candidates([curated], build_request())
+    assert curated.interests_source == "curated"
+    assert curated.component_scores is not None
+    assert curated.component_scores["interests"] == 100.0
+
+    unknown = build_candidate(
+        stable_id="unknown-interests", climate=None, interests=[], flight=True
+    )
+    score_candidates([unknown], build_request(interests=["food"]))
+    assert unknown.interests_source is None
+    assert "interests" not in (unknown.component_scores or {})
+
+
+def test_an_unresearched_requested_interest_counts_as_no_match():
+    candidate = build_candidate(
+        stable_id="partial-fit", climate=None, interests=[], flight=True
+    )
+    candidate.report = build_report(fits=[InterestFit(interest="food", score=70)])
+    score_candidates([candidate], build_request(interests=["food", "nightlife"]))
+    assert candidate.component_scores is not None
+    # 70 for food, nothing for nightlife: a partial match, not a perfect one.
+    assert candidate.component_scores["interests"] == 35.0
+
+
+def test_provisional_candidates_lose_ties():
+    first = build_candidate(stable_id="alpha", climate=None, interests=[], flight=False)
+    second = build_candidate(stable_id="beta", climate=None, interests=[], flight=False)
+    first.report = build_report(fits=[InterestFit(interest="food", score=80)])
+    second.report = build_report(fits=[InterestFit(interest="food", score=80)])
+    second.provisional = True
+
+    candidates = [second, first]
+    score_candidates(candidates, build_request())
+
+    assert [candidate.destination.stable_id for candidate in candidates] == ["alpha", "beta"]

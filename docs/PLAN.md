@@ -14,9 +14,9 @@ user's own keys, while the UI always separates measured data, estimates and unkn
 P2c (accounts, admin, search history) are implemented and verified live. P2d was cut down the
 same day to the Alembic baseline plus the evaluation fixtures: the Alembic baseline (revisions
 0001/0002) and its tests are implemented, the fixtures are still pending. P2e is in progress:
-A1 (schema) and A2 (research pipeline, Tavily budget) are done, so every hard-filtered candidate
-now carries a stored report with costs, per-interest evidence and sourced highlights. Next is A3
-(budget and interests in the initial ranking), then A4 (popup). Deep research/chat remain P3.**
+A1 (schema), A2 (research pipeline, Tavily budget) and A3 (budget and researched interests in
+the initial ranking, provisional flag) are done. Next is A4 (sourced highlights in the popup).
+Deep research/chat remain P3.**
 
 ## Milestones
 
@@ -242,14 +242,17 @@ Kept, because P2e depends on them:
 
 ## P2e scope (proposed 2026-12-07, in progress)
 
-**Status 2026-12-07: A1 and A2 done.** A1: Alembic baseline (revisions 0001 and 0002, idempotent
-so `upgrade head` is safe on databases created by `create_all`), the `destination_reports` model
-and `DestinationReportStore`. A2: `services/destination_research.py` replaces the old cost
-researcher — two Tavily searches plus one strict DeepSeek extraction per destination, EUR
-conversion, citation validation, a persisted report per destination + travel year + month, the
-per-run and monthly Tavily budgets, and the research phase running before scoring for every
-candidate the budget covers. Next: A3 (budget and interest components in the initial ranking),
-then A4 (popup).
+**Status 2026-12-07: A1, A2 and A3 done.** A1: Alembic baseline (revisions 0001 and 0002,
+idempotent so `upgrade head` is safe on databases created by `create_all`), the
+`destination_reports` model and `DestinationReportStore`. A2: `services/destination_research.py`
+replaces the old cost researcher — two Tavily searches plus one strict DeepSeek extraction per
+destination, EUR conversion, citation validation, a persisted report per destination + travel
+year + month, the per-run and monthly Tavily budgets, and the research phase running before
+scoring for every candidate the budget covers. A3: the `budget` component (researched total for
+the selected scope vs the cap, deterministic penalty when over) and the `interests` component
+(researched fit per requested interest, curated tags as fallback) now drive the initial ranking;
+candidates with missing or partial research are `provisional` and lose ties; the budget weight
+slider is enabled. Next: A4 (sourced highlights in the popup), then A5.
 
 **Why.** The 35% budget weight never applied to the initial ranking (costs existed only for the
 3 shortlisted destinations), and interests were matched against four curated tags per airport
@@ -282,10 +285,12 @@ searches per month and asked for the research to be stored so it is never paid t
    month; repeats cost nothing. DeepSeek: ~30 extractions per cold search at roughly 4–6k input
    tokens each, counted in `llm_tokens`. Tavily search/extract credit costs are re-verified
    against the public plan before the defaults are fixed.
-5. **Scoring.** `budget` becomes deterministic from the total range: `within` when
-   `total_max <= budget`, `over` when `total_min > budget`, linear interpolation between the
-   two ends otherwise; null when a mandatory cost is unknown. `interests` uses the researched
-   fit when present and falls back to the curated profile, labelled by source. The `budget` and
+5. **Scoring (A3).** `budget` is deterministic from the researched total for the selected scope:
+   100 when the whole range fits, `100 × budget / total_min` when it is over, linear between the
+   two ends when the range straddles the cap; null when a mandatory cost is unknown. `interests`
+   uses the researched fit (each requested interest counts, so evidence for one of three is a
+   partial match) and falls back to the curated profile, labelled by `interests_source`.
+   Candidates with missing or partial research are `provisional` and lose ties. The `budget` and
    `interests` sliders are enabled; `context` stays off.
 6. **Popup.** The card popup gains sourced highlights (activities, events overlapping the
    travel dates, food), each linked and dated, next to the existing cost breakdown. Bounded

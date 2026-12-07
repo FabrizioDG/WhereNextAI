@@ -1,6 +1,13 @@
 from __future__ import annotations
 
-from app.models.schemas import Candidate, ClimateSummary, FlightOffer, SearchRequest
+from app.models.schemas import (
+    Candidate,
+    ClimateSummary,
+    FlightOffer,
+    InterestFit,
+    SearchRequest,
+)
+from app.services.costs import budget_range
 
 
 def clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
@@ -35,12 +42,52 @@ def climate_score(
     return 0.5 * base + 0.5 * (sum(matches) / len(matches))
 
 
+def _normalise(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
 def interests_score(requested: list[str], offered: list[str]) -> float | None:
+    """Curated fallback: exact tag overlap, used when no researched evidence exists."""
     if not requested or not offered:
         return None
-    wanted = {item.casefold() for item in requested}
-    available = {item.casefold() for item in offered}
-    return 100 * len(wanted & available) / len(wanted)
+    wanted = {_normalise(item) for item in requested}
+    available = {_normalise(item) for item in offered}
+    return round(100 * len(wanted & available) / len(wanted), 1)
+
+
+def researched_interests_score(
+    requested: list[str], fits: list[InterestFit]
+) -> float | None:
+    """Evidence-based fit: every requested interest counts, missing evidence counts as 0.
+
+    A destination with strong evidence for one of three interests is a partial match, not a
+    perfect one. The component stays unknown only when nothing was scored at all.
+    """
+    if not requested:
+        return None
+    scored = {
+        _normalise(fit.interest): fit.score for fit in fits if fit.score is not None
+    }
+    if not scored:
+        return None
+    matched = sum(scored.get(_normalise(raw), 0.0) for raw in requested)
+    return round(matched / len(requested), 1)
+
+
+def budget_score(total_min: float, total_max: float, budget: float) -> float:
+    """100 when the whole estimated range fits; otherwise a monotonic, never negative penalty.
+
+    - `total_max <= budget` -> 100 (even the high end fits).
+    - `total_min > budget` -> `100 * budget / total_min` (0 as the total doubles).
+    - straddling range -> linear between "just fits" and "just starts over".
+    """
+    if budget <= 0:
+        return 0.0
+    if total_max <= budget:
+        return 100.0
+    if total_min > budget:
+        return round(clamp(100.0 * budget / total_min), 1)
+    return round(clamp(100.0 * (budget - total_min) / (total_max - total_min)), 1)
 
 
 def logistics_score(flight: FlightOffer | None, max_flight_hours: float) -> float | None:
@@ -53,7 +100,12 @@ def logistics_score(flight: FlightOffer | None, max_flight_hours: float) -> floa
 
 
 def score_candidates(candidates: list[Candidate], request: SearchRequest) -> None:
-    """Deterministic weighted score. Missing components are excluded and weights renormalized."""
+    """Deterministic weighted score. Missing components are excluded and weights renormalized.
+
+    Budget comes from the researched total for the selected scope and interests from the
+    researched evidence, falling back to the curated tags when nothing was scored. Candidates
+    with missing or partial research are marked `provisional` and lose ties.
+    """
     weights = request.weight_config.model_dump()
     total_weight = sum(weights.values())
 
@@ -62,13 +114,28 @@ def score_candidates(candidates: list[Candidate], request: SearchRequest) -> Non
         climate = climate_score(candidate.climate, request.climate_preferences)
         if climate is not None:
             components["climate"] = climate
-        interests = interests_score(request.interests, candidate.destination.interests)
-        if interests is not None:
-            components["interests"] = interests
+
+        fits = candidate.report.interest_fit if candidate.report is not None else []
+        researched = researched_interests_score(request.interests, fits)
+        if researched is not None:
+            components["interests"] = researched
+            candidate.interests_source = "research"
+        else:
+            curated = interests_score(request.interests, candidate.destination.interests)
+            if curated is not None:
+                components["interests"] = curated
+                candidate.interests_source = "curated"
+
+        total = budget_range(candidate, request)
+        if total is not None:
+            components["budget"] = budget_score(
+                total[0], total[1], request.budget_per_person_eur
+            )
+
         logistics = logistics_score(candidate.flight, request.max_flight_hours)
         if logistics is not None:
             components["logistics"] = logistics
-        # budget needs a total trip cost (P2); context needs research evidence (P3).
+        # context needs research evidence (P3).
 
         available_weight = sum(weights[name] for name in components)
         candidate.component_scores = (
@@ -91,6 +158,7 @@ def score_candidates(candidates: list[Candidate], request: SearchRequest) -> Non
         key=lambda candidate: (
             candidate.score is None,
             -(candidate.score or 0.0),
+            candidate.provisional,
             candidate.flight.price if candidate.flight and candidate.flight.price else 9e9,
             candidate.destination.name,
         )

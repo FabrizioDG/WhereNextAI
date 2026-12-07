@@ -7,16 +7,16 @@ and the cost popup)._
 
 | Item | Value |
 |---|---|
-| Phase | P2 core complete, plus **P2a** diagnostics, **P2b** full-trip costs/climate, **P2c** accounts/history, the **far-window fallback**, **budget scopes** and **destination targeting**; P2d reduced and P2e planned (2026-12-07) |
+| Phase | P2 core complete, plus **P2a** diagnostics, **P2b** full-trip costs/climate, **P2c** accounts/history, the **far-window fallback**, **budget scopes** and **destination targeting**; P2d reduced, P2e A1–A3 done (2026-12-07) |
 | End-to-end | login → search → discovery → hard filters → climate → scoring → shortlist costs/research → full-trip budget → snapshot saved to history → reopen |
 | Live mode | SerpApi Explore + Flights; Hotels only when requested; Open-Meteo summaries and 12-month climatology; Tavily + DeepSeek destination research for every hard-filtered candidate (costs, interest fit, highlights); SerpApi and Tavily are capped and counted |
 | Fixture mode | 17-city synthetic dataset with synthetic climate, cost ranges and search history; no keys, no provider calls |
 | Accounts | local SQLite accounts, scrypt hashes, HttpOnly session cookies, admin manages sign-ins; first admin from `ADMIN_EMAIL`/`ADMIN_PASSWORD` |
 | Costs | researched min–max ranges inside `destination_reports` (destination + travel year + month + prompt version), reused for 90 days (partial 30) |
-| Tests | **113 backend tests pass** (1 sandbox-blocked `tmp_path` case errors) |
+| Tests | **118 backend tests pass** (1 sandbox-blocked `tmp_path` case errors) |
 | Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
 | SerpApi usage | **114 / 250** searches in 2026-12 (`data/usage/serpapi.json`, after the live full-trip smoke) |
-| Next | P2e A3 (budget + interests in the initial ranking, sliders), then A4 (popup); P2d evaluation fixtures still pending |
+| Next | P2e A4 (sourced highlights in the popup), then A5; P2d evaluation fixtures still pending |
 
 ## Planned next slice — P2d/P2e (decided 2026-12-07; A1 and A2 implemented)
 
@@ -49,14 +49,46 @@ are fixed, and `AGENTS.md` must be updated with the same numbers.
 **Trade-off accepted**: cold latency grows to roughly 20–40 s because research runs before
 scoring. Two-phase rendering (results first, re-rank on SSE completion) is deferred.
 
-**Implementation order (A1 and A2 done 2026-12-07).** A1 (Alembic + table) and A2 (research
-pipeline + Tavily budget) are implemented and tested. Remaining: A3 budget/interests scoring +
-sliders; A4 popup; A5 dirty-evidence tests + docs. The three old caps (`MAX_TAVILY_CALLS`,
-`MAX_COST_RESEARCH_DESTINATIONS`, `COST_RESEARCH_MAX_SEARCHES`) are gone, replaced by the
-monthly cap plus `TAVILY_SEARCHES_PER_RUN` / `LLM_CALLS_PER_RUN`; `AGENTS.md` still documents
-the old defaults and must be updated with the same numbers.
+**Implementation order (A1–A3 done 2026-12-07).** A1 (Alembic + table), A2 (research pipeline +
+Tavily budget) and A3 (budget/interests scoring, provisional flag, slider) are implemented and
+tested. Remaining: A4 popup; A5 dirty-evidence tests + docs. `AGENTS.md` was updated with the new
+Tavily limits.
 
 ## Latest changes — 2026-12-07
+
+### Budget and researched interests now drive the initial ranking (P2e A3)
+
+**Why.** The 35% budget weight was dead weight in the 10–30 candidate ranking, and the 20%
+interests weight compared free-text interests against four curated tags by exact string match.
+A2 made researched costs and per-interest evidence available for every candidate; A3 uses them.
+
+**What changed:**
+
+- **`budget` component** (`services/costs.py::budget_range` + `services/scoring.py`): per-person
+  best/worst total for the selected scope (flight; + lodging ÷ travellers; + daily spending),
+  read from the researched report and the sample fare. Unknown mandatory costs keep the
+  component unknown, never zero. Deterministic score: 100 when `total_max <= cap`,
+  `100 × cap / total_min` when over, linear between the ends when the range straddles the cap.
+- **`interests` component**: researched fit per requested interest, aggregated deterministically
+  (each requested interest counts, so evidence for one of three is a partial match); curated
+  airport tags only when nothing was scored. `Candidate.interests_source` says which source was
+  used (`research` / `curated`).
+- **Coverage stays honest**: components that are unknown are excluded and weights renormalized,
+  as before. Candidates whose research is missing or partial are flagged `provisional` by the
+  research phase and lose ties against complete candidates (backend sort and browser re-rank).
+- **UI**: the budget weight slider is enabled and re-ranks locally (no API call); the card shows
+  a `Provisional` badge; the slider note explains that budget only appears when a researched
+  total exists. `context` remains disabled.
+
+**Tests.** 118 backend tests pass, 1 sandbox-blocked `tmp_path` error. New scoring cases cover
+the budget total per scope (fit / straddle / over), unknown mandatory costs, research vs curated
+interests, an unscored requested interest counting as no match, and provisional candidates losing
+ties. `npm run typecheck` and `npm run lint` pass.
+
+**Known limits.** The budget used for ranking is the pre-confirmation estimate (sample fare plus
+researched ranges); the shortlist re-check can still change the verdict. The `full` scope needs
+daily spending, so candidates with a partial report have no budget component. Fixture mode has no
+reports, so its ranking keeps climate/interests/logistics only.
 
 ### Destination research replaces cost research (P2e A2)
 
@@ -773,17 +805,17 @@ last successful build/smoke evidence is from P2.
 - **Fares**: indicative, not quotes. Explore prices are sample itineraries; Google Flights
   prices are party totals converted per person. Taxes, fees, bags and availability remain
   unverified.
-- **Costs**: researched for every candidate the per-run budget covers (not only the
-  shortlist), but the ranking still does not score budget — that wiring is A3. Daily spending is
-  researched only in the `full` scope's cost estimate; other scopes keep it out of the verdict.
+- **Costs**: researched for every candidate the per-run budget covers and scored in the initial
+  ranking through the `budget` component; the shortlist then re-checks fares, so the ranking
+  total is a pre-confirmation estimate.
 - **Lodging**: one unit for the whole party, cheapest property (often a hostel or guest house)
   up to the median of the matching set; taxes/fees may be excluded. Only fetched when the
   request asks (`include_hotels`, UI toggle, off by default); otherwise shortlisted costs are
   flight-only and totals stay `unknown`.
 - **Climate**: historical monthly average with a comfort heuristic (ideal daily high 24 °C);
   explicit climate preferences are blended for the listed tokens only.
-- **Interests**: the score still uses the 17 curated airport profiles and exact tag overlap; the
-  researched per-interest fit is stored on the candidate but not scored yet (A3).
+- **Interests**: scored from the researched per-interest fit, with the curated airport tags as
+  fallback; a requested interest with no evidence counts as no match within a scored component.
 - **Map**: MapLibre demo tiles (Natural Earth) for development; a licensed basemap is a P4
   decision.
 - **Persistence**: `create_all` on startup plus Alembic history in `backend/migrations`
@@ -822,9 +854,8 @@ last successful build/smoke evidence is from P2.
 
 1. **P2d**: Alembic baseline for every table, plus fixtures for events outside the travel
    window, invalid citation indexes, prompt injection and stale reports.
-2. **P2e**: A1–A2 done (schema + research pipeline + Tavily budget); next A3 (budget and interest
-   components in the initial ranking, weight sliders) and A4 (sourced highlights in the popup),
-   then A5 (dirty-evidence tests + docs).
+2. **P2e**: A1–A3 done (schema, research pipeline + Tavily budget, budget/interests in the
+   ranking); next A4 (sourced highlights in the popup), then A5 (dirty-evidence tests + docs).
 3. **Coverage**: extend the curated fallback list beyond the 46 fixture/global airports (or
    allow a second sample date); evaluate Amadeus if a commercial agreement is acceptable.
    Flight-provider alternatives are compared in `docs/FLIGHT_PROVIDER_OPTIONS.md`.
