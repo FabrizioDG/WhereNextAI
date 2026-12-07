@@ -3,6 +3,12 @@
 _Research date: 2026-12-07. Prices and quotas change: re-verify the linked pages before
 switching. Third-party figures are labelled as such; nothing here is inferred from memory._
 
+**Update 2026-12-07 (later the same day):** discovery is now hybrid and both jobs are still
+Google Flights/Explore: Explore names the destinations for a month and duration bucket (1–4
+searches), and Google Flights prices the requested dates on those destinations only when too
+few Explore samples fall inside the window (up to 10 lookups). A SerpApi replacement would have
+to cover both the "anywhere for a month" list and the route/date lookup.
+
 ## What the app actually needs
 
 Two different jobs, currently both served by SerpApi:

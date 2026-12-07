@@ -92,7 +92,6 @@ class SerpApiExploreProvider:
                 provider_calls=0,
                 warnings=warnings,
                 no_results_reason=self._outside_horizon_reason(request),
-                out_of_horizon=True,
             )
         buckets = self._buckets(request)
         if not buckets:
@@ -119,6 +118,7 @@ class SerpApiExploreProvider:
             )
 
         by_id: dict[str, Candidate] = {}
+        pool: dict[str, Destination] = {}
         missing_profiles = 0
         partial = False
 
@@ -161,6 +161,10 @@ class SerpApiExploreProvider:
                         warnings.append(f"Google Explore: {message}")
                     continue
                 for row in data.get("destinations", []):
+                    destination = self._destination(row)
+                    if destination is None:
+                        continue
+                    pool.setdefault(destination.airport, destination)
                     candidate = self._candidate(row, request, party)
                     if candidate is None:
                         continue
@@ -190,6 +194,7 @@ class SerpApiExploreProvider:
             provider_calls=self.calls,
             warnings=warnings,
             no_results_reason=no_results_reason,
+            destinations=list(pool.values()),
         )
 
     def _months(self, request: SearchRequest, warnings: list[str]) -> list[date]:
@@ -244,28 +249,33 @@ class SerpApiExploreProvider:
         self._cache.set(key, data, EXPLORE_CACHE_TTL, "serpapi")
         return data
 
-    def _candidate(
-        self, row: dict[str, Any], request: SearchRequest, party: int
-    ) -> Candidate | None:
+    def _destination(self, row: dict[str, Any]) -> Destination | None:
         airport = (row.get("destination_airport") or {}).get("code")
         coords = row.get("gps_coordinates") or {}
         name = row.get("name")
         country = row.get("country")
         lat = coords.get("latitude")
         lon = coords.get("longitude")
+        if airport is None or name is None or country is None or lat is None or lon is None:
+            return None
+        return Destination(
+            stable_id=f"{_slug(str(name))}-{str(airport).lower()}",
+            name=str(name),
+            country=str(country),
+            airport=str(airport).upper(),
+            lat=float(lat),
+            lon=float(lon),
+            interests=airport_interests().get(str(airport).upper(), []),
+        )
+
+    def _candidate(
+        self, row: dict[str, Any], request: SearchRequest, party: int
+    ) -> Candidate | None:
+        destination = self._destination(row)
         departure = _parse_date(row.get("start_date"))
         return_date = _parse_date(row.get("end_date"))
         duration = row.get("flight_duration")
-        if (
-            airport is None
-            or name is None
-            or country is None
-            or lat is None
-            or lon is None
-            or departure is None
-            or return_date is None
-            or duration is None
-        ):
+        if destination is None or departure is None or return_date is None or duration is None:
             return None
 
         raw_price = row.get("flight_price")
@@ -291,15 +301,6 @@ class SerpApiExploreProvider:
         if per_person is None:
             warnings.append("No fare returned for this itinerary.")
 
-        destination = Destination(
-            stable_id=f"{_slug(str(name))}-{str(airport).lower()}",
-            name=str(name),
-            country=str(country),
-            airport=str(airport).upper(),
-            lat=float(lat),
-            lon=float(lon),
-            interests=airport_interests().get(str(airport).upper(), []),
-        )
         flight = FlightOffer(
             origin=", ".join(request.origin_airports),
             destination=destination.airport,

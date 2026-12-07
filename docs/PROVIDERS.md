@@ -10,9 +10,15 @@ Shared: `GET https://serpapi.com/search`, `api_key` query parameter required, `e
 selects the endpoint. Cache is served only for identical parameters and expires after 1h;
 cached searches are free and not counted against the monthly plan.
 
-### Google Travel Explore (`engine=google_travel_explore`)
+### Google Travel Explore (`engine=google_travel_explore`) — discovery step of the hybrid
 
 Source: https://serpapi.com/google-travel-explore-api
+
+Google picks the sample dates inside a month (measured: 27 of 45 starts on a Thursday, 13–16
+nights for the "2 weeks" bucket), so a narrower window can filter every destination out —
+measured 2026-12-07: 17 candidates, 0 inside 2026-04-06 → 2026-04-20. The app therefore uses
+Explore for *which* destinations exist and keeps its samples when they fit; otherwise it
+re-prices the same destinations with Google Flights on the requested dates.
 
 - Required: `departure_id` (IATA or kgmid; multiple comma-separated).
 - Dates: `outbound_date`, `return_date` (`YYYY-MM-DD`, return required for round trip);
@@ -213,8 +219,9 @@ Source: https://www.geoapify.com/
 
 ## Implementation implications
 
-1. Explore cannot take exact dates: the app uses month/duration buckets and filters the
-   returned sample itineraries. P2 must confirm exact dates with Flights.
+1. Google Flights needs a destination, so discovery is hybrid: Explore names the destinations
+   for the month/bucket (cheap, broad, own sample dates), and Flights prices the requested
+   dates on that same list only when too few samples fall inside the window.
 2. `flight_price` is the party total (measured); convert to per person and never call it a
    verified total. Taxes, fees and bags remain unknown.
 3. Long historical climate queries cost multiple Open-Meteo calls; sample the departure month

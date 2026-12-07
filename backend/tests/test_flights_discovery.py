@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, date, datetime, timedelta
 
-from app.models.schemas import FlightOffer, SearchRequest
+from app.models.schemas import Destination, FlightOffer, SearchRequest
+from app.places import continent_for_country
 from app.providers.http import ProviderError
-from app.services.far_window import (
+from app.services.flights_discovery import (
     curated_destinations,
     discover_with_flights,
+    discovery_pool,
     order_by_interests,
     sample_nights,
 )
@@ -73,28 +75,58 @@ def test_sample_nights_is_midpoint_clamped_to_the_window():
     assert sample_nights(tight) == 10
 
 
-def test_destinations_are_ordered_by_interest_overlap():
+def test_discovery_pool_keeps_explore_for_europe_and_the_curated_list_elsewhere():
+    explored = [
+        Destination(
+            stable_id="athens-ath",
+            name="Athens",
+            country="Greece",
+            airport="ATH",
+            lat=37.98,
+            lon=23.72,
+        ),
+        Destination(
+            stable_id="zanzibar-znz",
+            name="Zanzibar",
+            country="Tanzania",
+            airport="ZNZ",
+            lat=-6.22,
+            lon=39.22,
+        ),
+    ]
+
+    pool = discovery_pool(explored)
+    airports = {destination.airport for destination in pool}
+
+    assert "ATH" in airports  # Europe: Explore's own finds
+    assert "ZNZ" not in airports  # outside Europe: the curated list wins
+    assert "CAI" in airports  # curated Cairo stays
+    assert "BKK" in airports  # curated long-haul stays
+    assert "LIS" not in airports  # curated Europe is replaced by Explore's list
+    assert discovery_pool([]) == curated_destinations()
+
+
+def test_destinations_are_ordered_by_interest_overlap_then_continent():
     request = build_request(interests=["food"])
 
     ordered = order_by_interests(curated_destinations(), request.interests)
 
-    assert "food" in ordered[0].interests
-    overlap = [
-        destination
-        for destination in ordered
-        if {"food"} & {interest.casefold() for interest in destination.interests}
-    ]
-    zero_overlap = [
-        destination
-        for destination in ordered
-        if not {"food"} & {interest.casefold() for interest in destination.interests}
-    ]
-    assert overlap and zero_overlap
-    assert ordered[: len(overlap)] == overlap
-    assert ordered[-len(zero_overlap) :] == zero_overlap
+    def overlap(destination) -> int:
+        return len({"food"} & {interest.casefold() for interest in destination.interests})
+
+    assert overlap(ordered[0]) > 0
+    # Within a continent the ranking is by interest overlap, never by name alone.
+    seen: dict[str, int] = {}
+    for destination in ordered:
+        key = continent_for_country(destination.country) or "Other"
+        assert overlap(destination) <= seen.get(key, overlap(destination))
+        seen[key] = overlap(destination)
+    # The 11-lookup budget must not be filled by a single continent.
+    first_run = ordered[:11]
+    assert len({continent_for_country(d.country) for d in first_run}) >= 3
 
 
-def test_fallback_builds_candidates_with_the_requested_dates():
+def test_discovery_builds_candidates_with_the_requested_dates():
     request = build_request()
 
     result = asyncio.run(discover_with_flights(request, FakeFlights(), max_calls=5))
@@ -103,7 +135,7 @@ def test_fallback_builds_candidates_with_the_requested_dates():
     assert result.provider_calls == 5
     assert result.preconfirmed_flights is True
     assert result.no_results_reason is None
-    assert any("curated" in warning for warning in result.warnings)
+    assert any("date-specific Google Flights lookup" in warning for warning in result.warnings)
 
     first = result.candidates[0]
     assert first.flight is not None
@@ -111,7 +143,7 @@ def test_fallback_builds_candidates_with_the_requested_dates():
     assert first.flight.return_date == request.earliest_departure + timedelta(days=12)
 
 
-def test_fallback_explains_when_no_fare_is_available():
+def test_discovery_explains_when_no_fare_is_available():
     airports = {destination.airport for destination in curated_destinations()}
     flights = FakeFlights(empty_airports=airports)
 
@@ -123,7 +155,7 @@ def test_fallback_explains_when_no_fare_is_available():
     assert "no fares" in result.no_results_reason
 
 
-def test_fallback_counts_provider_errors_as_empty_lookups():
+def test_discovery_counts_provider_errors_as_empty_lookups():
     airports = {destination.airport for destination in curated_destinations()}
     flights = FakeFlights(failing_airports=airports)
 

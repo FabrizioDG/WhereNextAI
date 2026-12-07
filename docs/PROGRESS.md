@@ -1,21 +1,21 @@
-# Progress — WhereNext AI
+﻿# Progress — WhereNext AI
 
-_Last updated: 2026-12-07 (scope decision for P2d/P2e; last implemented slice: cost narratives
-and the cost popup)._
+_Last updated: 2026-12-07 (last implemented slice: discovery moved from Google Travel Explore to
+date-specific Google Flights)._
 
 ## Status at a glance
 
 | Item | Value |
 |---|---|
-| Phase | P2 core complete, plus **P2a** diagnostics, **P2b** full-trip costs/climate, **P2c** accounts/history, the **far-window fallback**, **budget scopes**, **destination targeting**, **P2d** (reduced) and **P2e** destination research (A1–A5) |
+| Phase | P2 core complete, plus **P2a** diagnostics, **P2b** full-trip costs/climate, **P2c** accounts/history, **budget scopes**, **destination targeting**, **P2d** (reduced) and **P2e** destination research (A1–A5); hybrid Explore + Google Flights discovery since 2026-12-07 |
 | End-to-end | login → search → discovery → hard filters → climate → scoring → shortlist costs/research → full-trip budget → snapshot saved to history → reopen |
-| Live mode | SerpApi Explore + Flights; Hotels only when requested; Open-Meteo summaries and 12-month climatology; Tavily + DeepSeek destination research for every hard-filtered candidate (costs, interest fit, highlights); SerpApi and Tavily are capped and counted |
+| Live mode | Hybrid discovery (Google Explore names destinations, Google Flights prices the requested dates when too few samples fit); Hotels only when requested; Open-Meteo summaries and 12-month climatology; Tavily + DeepSeek destination research for every hard-filtered candidate (costs, interest fit, highlights); SerpApi and Tavily are capped and counted |
 | Fixture mode | 17-city synthetic dataset with synthetic climate, cost ranges and search history; no keys, no provider calls |
 | Accounts | local SQLite accounts, scrypt hashes, HttpOnly session cookies, admin manages sign-ins; first admin from `ADMIN_EMAIL`/`ADMIN_PASSWORD` |
 | Costs | researched min–max ranges inside `destination_reports` (destination + travel year + month + prompt version), reused for 90 days (partial 30) |
-| Tests | **125 backend tests pass** (1 sandbox-blocked `tmp_path` case errors) |
+| Tests | **127 backend tests collected: 126 pass** (1 sandbox-blocked `tmp_path` case errors) |
 | Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
-| SerpApi usage | **114 / 250** searches in 2026-12 (`data/usage/serpapi.json`, after the live full-trip smoke) |
+| SerpApi usage | **202 / 250** searches in 2026-12 (`data/usage/serpapi.json`, after the hybrid live smokes) |
 | Next | P3 (deep research + chat) or the P4 evaluation suite; P2e is complete |
 
 ## Planned next slice — P2d/P2e (decided 2026-12-07; A1 and A2 implemented)
@@ -56,6 +56,78 @@ was updated with the new Tavily limits. Next is P3 (deep research + chat) or the
 suite, which needs its own harness (`evals/`, 20–50 reproducible cases).
 
 ## Latest changes — 2026-12-07
+
+### Hybrid discovery: Explore names the destinations, Flights prices the dates
+
+**Why.** Flights-only discovery worked but could only ever see the curated 46 airports: one
+lookup per destination, 11 per run. Explore sees everything Google can fly to from the origin
+for one search, but picks the sample dates itself (Thu→Wed 13-night samples, measured: 27 of
+45 starts on a Thursday), so a narrow window rejects all of them. Decided with the user: use
+both, cheapest first.
+
+**What changed:**
+
+- `providers/serpapi.py` is back as the discovery step and now also returns
+  `ProviderResult.destinations`: every city it named with an airport code, even when it has no
+  usable sample itinerary. That list is what the fallback re-prices.
+- `services/discovery.py`: Explore runs first (`MAX_EXPLORE_REQUESTS=4`), candidates inside the
+  window are kept as before. When **zero** candidates survive (or fewer than three *and*
+  Explore named destinations), `flights_discovery.discover_with_flights` prices the requested
+  dates on that same destination list, falling back to the curated 46 only when Explore named
+  nothing (e.g. beyond its six-month horizon). Total spend stays inside
+  `MAX_DISCOVERY_REQUESTS=14`, hotel reservations included.
+- `discovery_mode` stays `explore` (samples used) or `flights_curated` (dates re-priced), so
+  stored history keeps working.
+- **Fallback pool split (user feedback):** Explore answers mostly with European cities from a
+  Milan origin, so the fallback now prices *Explore's European finds* plus the *curated
+  46-airport list for the rest of the world* (`flights_discovery.discovery_pool`). With Explore
+  returning nothing (far window) the curated list covers everything, Europe included.
+- Tests: 127 collected (126 pass, 1 sandbox-blocked `tmp_path`), including the hybrid both
+  ways, the Explore destination pool and the shared usage counter.
+
+**Measured live (2026-12-07, ~4 SerpApi searches):**
+
+- Wide window 2027-04-01→04-30: Explore samples used, 11 candidates (Barcelona 40 €, Brașov
+  43 €, Warsaw 44 €…), three Flights fare re-checks, zero discovery lookups.
+- Tight window 2027-04-06→04-20 (the date window that used to return nothing): 0 samples
+  inside, so the fallback priced Explore's European finds plus curated long-haul on the
+  requested dates — Athens 101 €, Cairo 269 €, Amman 368 €, Bogotá 739 €, Mexico City 836 €,
+  all 2027-04-06→04-18 (Auckland was filtered at 26 flight hours > the 22-hour cap).
+- SerpApi counter 202/250 for December: the hybrid verification runs cost 4 searches; the rest
+  of that increase came from searches made in the app UI.
+
+### Discovery moved from Google Travel Explore to date-specific Google Flights
+
+**Why.** A live search (MXP/LIN/BGY, 2027-04-06 → 2027-04-20, 10–14 nights) returned **0
+destinations**: Explore returned 67 sample itineraries, the adapter kept 17 of them, and every
+one fell outside the window because Google picks the sample dates inside the month
+(2027-04-01→14 or 2027-04-10→23 for a tight 15-day window). The hard filter was right; the
+provider input made a valid search unanswerable. Decided with the user: stop using Explore.
+
+**What changed:**
+
+- `services/flights_discovery.py` (renamed from `far_window.py`) is now the only discovery
+  path: curated 46-airport list, one exact-date round-trip Google Flights lookup per
+  destination, budget `MAX_DISCOVERY_REQUESTS=14` (11 lookups + 3 hotel estimates).
+- `order_by_interests` in the same module round-robins the curated list by continent: with 11
+  of 46 lookups and a generic interest such as "culture", the old alphabetical tie-break
+  priced the same long-haul slice on every "Anywhere" search (Amman, Bangkok, Delhi…) and
+  never reached Europe. Measured after the change: Kraków, Marrakech, Athens, Cairo, Amman,
+  Bangkok, Bogotá, Cancún, Mexico City, Buenos Aires.
+- `services/discovery.py`: dropped the Explore call, the six-month-horizon fallback and the
+  separate non-European branch; discovery is always the curated Flights walk. Injected
+  `discovery` is now only a test seam.
+- Removed `providers/serpapi.py` (Explore adapter), `ProviderResult.out_of_horizon`, and the
+  `MAX_TRAVEL_PROVIDER_REQUESTS` / `MAX_FAR_WINDOW_REQUESTS` settings in favour of one budget.
+- UI: provider label for Google Flights, "Date-specific fares" badge (was "Flights fallback"),
+  live-mode copy names Google Flights.
+- Tests: Explore adapter tests removed; discovery-with-flights, non-European scope and the
+  shared usage counter now exercise the production path. 123 collected: 122 pass, the known
+  sandbox-blocked `tmp_path` case still errors in this environment.
+
+**Trade-off, stated in the UI:** one SerpApi search per destination means ~11 searches per
+cold run instead of 1 (250/month → ~20 runs), and the candidate universe is the 46 curated
+airports rather than Google's whole destination graph.
 
 ### Extraction overflows are clamped instead of failing the report
 
@@ -758,12 +830,13 @@ six months (through May 2027)"; Feb 2027 → 10 candidates, 3 shortlisted, 0 new
 - `backend/app/api/routes.py` — `/api/health`, `/api/search`.
 - `backend/app/models/schemas.py` — `SearchRequest`, `Candidate`, `FlightOffer`,
   `CostEstimate`, `ClimateSummary`, `SearchMeta`, `SearchResponse`.
-- `backend/app/providers/` — `serpapi.py` (Explore), `serpapi_flights.py`,
+- `backend/app/providers/` — `serpapi_flights.py` (discovery and shortlist fares),
   `serpapi_hotels.py`, `openmeteo.py`, `fixtures.py`, `cache.py`, `http.py`.
 - `backend/app/services/` — `discovery.py` (orchestration, hard filters),
-  `far_window.py` (fallback), `climate.py`, `costs.py`, `scoring.py`, `usage.py`,
-  `destination_reports.py` (report persistence), `destination_research.py` (Tavily + DeepSeek
-  research pipeline), `cost_research.py` (cost view types + fixture researcher).
+  `flights_discovery.py` (curated Google Flights discovery), `climate.py`, `costs.py`,
+  `scoring.py`, `usage.py`, `destination_reports.py` (report persistence),
+  `destination_research.py` (Tavily + DeepSeek research pipeline), `cost_research.py`
+  (cost view types + fixture researcher).
 - `backend/app/db.py` — SQLite cache (`cache_entries`, WAL, `create_all`).
 - `backend/migrations/` — Alembic environment and revisions (schema history).
 - `frontend/` — Next.js 16 UI: `components/discovery-panel.tsx` (form, results, warnings),
@@ -892,12 +965,11 @@ last successful build/smoke evidence is from P2.
 
 ## Known limitations (current)
 
-- **Coverage**: Explore is limited to the current month + 5; the far-window fallback covers
-  11 of the 17 curated airports with one sample stay length per destination. Both are labelled
-  in the UI.
-- **Fares**: indicative, not quotes. Explore prices are sample itineraries; Google Flights
-  prices are party totals converted per person. Taxes, fees, bags and availability remain
-  unverified.
+- **Coverage**: discovery is the curated 46-airport list, 11 lookups per run; other
+  destinations cannot appear until they are added to the list.
+- **Fares**: date-specific Google Flights results for one stay length inside the window, not
+  quotes; party totals converted per person, other dates may price differently, and taxes,
+  fees, bags and availability remain unverified.
 - **Costs**: researched for every candidate the per-run budget covers and scored in the initial
   ranking through the `budget` component; the shortlist then re-checks fares, so the ranking
   total is a pre-confirmation estimate.
@@ -935,7 +1007,7 @@ last successful build/smoke evidence is from P2.
 - The Next.js dev server runs on `127.0.0.1:3000`; `/api/*` is proxied to the backend.
 - `.env` is live mode with valid keys; `.env.example` documents placeholders, the hotel
   kill-switch (`HOTEL_ESTIMATES_ENABLED=true`; searches also need `include_hotels`) and the
-  per-run call budgets (`MAX_TRAVEL_PROVIDER_REQUESTS=10`, `MAX_FAR_WINDOW_REQUESTS=14`).
+  per-run call budget (`MAX_DISCOVERY_REQUESTS=14`: 11 discovery lookups + 3 hotel estimates).
 - Sandbox limits observed this session: Next.js build/workers and headless Chrome/Edge are
   blocked; pytest cannot create `.pytest_cache` or `tmp_path`. These do not affect the app
   when run from a normal shell.

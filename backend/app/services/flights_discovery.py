@@ -8,20 +8,20 @@ from functools import lru_cache
 
 from app.config import FIXTURES_DIR
 from app.models.schemas import Candidate, Destination, FlightOffer, SearchRequest
-from app.places import matches_destination_scope, scope_label
+from app.places import continent_for_country, matches_destination_scope, scope_label
 from app.providers.base import ProviderResult
 from app.providers.fixtures import load_fixture_dataset
 from app.providers.http import ProviderError
 
 logger = logging.getLogger(__name__)
 
-MAX_FALLBACK_DESTINATIONS = 10
-FALLBACK_CONCURRENCY = 4
+MAX_DISCOVERY_DESTINATIONS = 10
+LOOKUP_CONCURRENCY = 4
 
 
 @lru_cache
 def curated_destinations() -> list[Destination]:
-    """Curated airport metadata used when Explore cannot cover the requested window/region."""
+    """Curated airport metadata used for discovery, since Google Flights needs a destination."""
     destinations = [
         Destination.model_validate(row.model_dump(exclude={"flight"}))
         for row in load_fixture_dataset().destinations
@@ -37,6 +37,22 @@ def curated_destinations() -> list[Destination]:
     return list(deduped.values())
 
 
+def discovery_pool(explored: list[Destination]) -> list[Destination]:
+    """Explore is Europe-heavy: its finds supply Europe, the curated list the rest of the world."""
+    curated = curated_destinations()
+    if not explored:
+        return curated
+    pool = {
+        destination.airport: destination
+        for destination in curated
+        if continent_for_country(destination.country) != "Europe"
+    }
+    for destination in explored:
+        if continent_for_country(destination.country) == "Europe":
+            pool.setdefault(destination.airport, destination)
+    return list(pool.values())
+
+
 def sample_nights(request: SearchRequest) -> int:
     """One representative stay length, kept inside both the duration and date range."""
     window_days = (request.latest_return - request.earliest_departure).days
@@ -47,37 +63,48 @@ def sample_nights(request: SearchRequest) -> int:
 def order_by_interests(
     destinations: list[Destination], interests: list[str]
 ) -> list[Destination]:
+    """Interest overlap first, then round-robin by continent.
+
+    The round-robin keeps one continent's alphabetical slice from filling the whole lookup
+    budget when every destination ties on interest overlap (e.g. a generic "culture").
+    """
     wanted = {interest.casefold() for interest in interests}
 
     def overlap(destination: Destination) -> int:
         return len(wanted & {interest.casefold() for interest in destination.interests})
 
-    return sorted(destinations, key=lambda destination: (-overlap(destination), destination.name))
+    by_continent: dict[str, list[Destination]] = {}
+    for destination in sorted(
+        destinations, key=lambda destination: (-overlap(destination), destination.name)
+    ):
+        key = continent_for_country(destination.country) or "Other"
+        by_continent.setdefault(key, []).append(destination)
+
+    ordered: list[Destination] = []
+    while by_continent:
+        for key in list(by_continent):
+            ordered.append(by_continent[key].pop(0))
+            if not by_continent[key]:
+                del by_continent[key]
+    return ordered
 
 
 async def discover_with_flights(
     request: SearchRequest,
     flights,
     *,
-    max_calls: int = MAX_FALLBACK_DESTINATIONS,
-    context: str = "far_window",
+    max_calls: int = MAX_DISCOVERY_DESTINATIONS,
+    pool: list[Destination] | None = None,
 ) -> ProviderResult:
-    """Bounded discovery for windows/regions Explore cannot cover: one Flights lookup each."""
-    if context == "targeted":
-        warnings = [
-            "The selected continent/country uses date-specific Google Flights lookups on a "
-            "curated destination list; coverage is narrower than a full Explore search."
-        ]
-    else:
-        warnings = [
-            "These dates are beyond Google Explore's six-month window, so this run used a "
-            "bounded Google Flights lookup on a curated destination list. Coverage is narrower "
-            "than a full discovery search."
-        ]
+    """Price the requested dates for a destination list: one Google Flights lookup each."""
+    warnings = [
+        "Fares are one date-specific Google Flights lookup per destination, so coverage is "
+        "limited to the destinations checked."
+    ]
 
     pool = [
         destination
-        for destination in curated_destinations()
+        for destination in (pool or curated_destinations())
         if matches_destination_scope(
             destination.country,
             continent=request.continent,
@@ -91,7 +118,7 @@ async def discover_with_flights(
             provider_calls=0,
             warnings=warnings,
             no_results_reason=(
-                f"No curated destination is available for {label}. Choose a nearby country, "
+                f"No destination is available for {label}. Choose a nearby country, "
                 "another continent, or 'Anywhere'."
             ),
         )
@@ -104,10 +131,10 @@ async def discover_with_flights(
     if len(attempts) < len(ordered):
         warnings.append(
             f"Lookup stopped at {len(attempts)} Google Flights calls; "
-            "the curated list was not fully checked."
+            "the destination list was not fully checked."
         )
 
-    semaphore = asyncio.Semaphore(FALLBACK_CONCURRENCY)
+    semaphore = asyncio.Semaphore(LOOKUP_CONCURRENCY)
 
     async def lookup(
         destination: Destination,

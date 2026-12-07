@@ -83,6 +83,29 @@ class FakeDiscovery:
         )
 
 
+def build_candidates() -> list[Candidate]:
+    """A shortlist's worth of in-window Explore samples across three destinations."""
+    rows = [
+        ("Lisbon", "LIS", 38.72, -9.14),
+        ("Porto", "OPO", 41.24, -8.68),
+        ("Athens", "ATH", 37.98, 23.72),
+    ]
+    candidates = []
+    for name, code, lat, lon in rows:
+        candidate = build_candidate()
+        candidate.destination = Destination(
+            stable_id=f"{name.lower()}-{code.lower()}",
+            name=name,
+            country="Portugal",
+            airport=code,
+            lat=lat,
+            lon=lon,
+            interests=["food"],
+        )
+        candidates.append(candidate)
+    return candidates
+
+
 class FakeClimate:
     name = "fake_climate"
     calls = 2
@@ -174,20 +197,37 @@ def test_live_search_keeps_provider_no_results_reason():
     assert response.meta.no_results_reason == "Dates are outside the provider horizon."
 
 
-def test_live_search_falls_back_to_flights_outside_explore_horizon():
-    class BeyondHorizon:
-        name = "serpapi_google_travel_explore"
-        calls = 0
+class EmptyExplore:
+    """Explore returned no destination: the hybrid has to price the curated list."""
 
-        async def search(self, request: SearchRequest) -> ProviderResult:
-            return ProviderResult(
-                candidates=[],
-                provider_calls=0,
-                warnings=["Explore covers six months."],
-                no_results_reason="Outside horizon.",
-                out_of_horizon=True,
-            )
+    name = "serpapi_google_travel_explore"
 
+    def __init__(self) -> None:
+        self.calls = 1
+
+    async def search(self, request: SearchRequest) -> ProviderResult:
+        return ProviderResult(candidates=[], provider_calls=1, destinations=[])
+
+
+class FakeExplore:
+    """Explore's answer: sample itineraries plus every destination it named."""
+
+    name = "serpapi_google_travel_explore"
+
+    def __init__(self, candidates, destinations) -> None:
+        self.candidates = candidates
+        self.destinations = destinations
+        self.calls = 1
+
+    async def search(self, request: SearchRequest) -> ProviderResult:
+        return ProviderResult(
+            candidates=self.candidates,
+            provider_calls=1,
+            destinations=self.destinations,
+        )
+
+
+def test_live_search_discovers_with_flights_on_the_curated_list():
     class Flights:
         name = "serpapi_google_flights"
 
@@ -249,25 +289,26 @@ def test_live_search_falls_back_to_flights_outside_explore_horizon():
         run_search(
             build_request(include_hotels=True),
             live_settings(),
-            discovery=BeyondHorizon(),
+            discovery=EmptyExplore(),
             climate=FakeClimate(),
             flights=flights,
             hotels=hotels,
         )
     )
 
-    assert len(response.candidates) == 11  # 14-call cap minus 3 reserved hotel estimates
+    assert len(response.candidates) == 10  # 14-call cap - 1 Explore - 3 hotel estimates
     assert response.meta.discovery_mode == "flights_curated"
     assert len(response.meta.shortlist) == 3
-    assert flights.calls == 11  # one lookup per destination, no confirmation call
+    assert flights.calls == 10  # one lookup per destination, no confirmation call
     assert hotels.calls == 3
-    assert response.meta.provider_calls == 16  # 11 flights + 3 hotels + 2 fake climate
+    assert response.meta.provider_calls == 16  # 1 explore + 10 flights + 3 hotels + 2 climate
     assert response.meta.provider_calls_by_provider == {
-        "serpapi_google_flights": 11,
+        "serpapi_google_travel_explore": 1,
+        "serpapi_google_flights": 10,
         "fake_climate": 2,
         "serpapi_google_hotels": 3,
     }
-    assert any("curated" in warning for warning in response.meta.warnings)
+    assert any("sample itineraries fell inside your dates" in w for w in response.meta.warnings)
     for candidate in response.candidates:
         assert candidate.flight is not None
         assert candidate.flight.provider == "serpapi_google_flights"
@@ -280,6 +321,120 @@ def test_live_search_falls_back_to_flights_outside_explore_horizon():
         for candidate in shortlisted
         if candidate.cost
     )
+
+
+def test_hybrid_prices_the_explore_destinations_when_samples_miss_the_window():
+    class Flights:
+        name = "serpapi_google_flights"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def confirm(self, **kwargs) -> FlightOffer:
+            self.calls += 1
+            return FlightOffer(
+                origin="MXP",
+                destination=kwargs["destination"].airport,
+                departure_date=kwargs["departure_date"],
+                return_date=kwargs["return_date"],
+                duration_minutes=165,
+                stops=0,
+                price=250,
+                party_size=kwargs["travelers"],
+                provider=self.name,
+                fetched_at=datetime.now(UTC),
+            )
+
+    late = build_candidate()
+    late.flight = late.flight.model_copy(
+        update={
+            "departure_date": late.flight.departure_date + timedelta(days=60),
+            "return_date": late.flight.return_date + timedelta(days=60),
+        }
+    )
+    destinations = [
+        Destination(
+            stable_id="athens-ath",
+            name="Athens",
+            country="Greece",
+            airport="ATH",
+            lat=37.98,
+            lon=23.72,
+        ),
+        Destination(
+            stable_id="zanzibar-znz",
+            name="Zanzibar",
+            country="Tanzania",
+            airport="ZNZ",
+            lat=-6.22,
+            lon=39.22,
+        ),
+    ]
+    flights = Flights()
+    response = asyncio.run(
+        run_search(
+            build_request(),
+            live_settings(),
+            discovery=FakeExplore([late], destinations),
+            climate=FakeClimate(),
+            flights=flights,
+        )
+    )
+
+    airports = {candidate.destination.airport for candidate in response.candidates}
+    assert response.meta.discovery_mode == "flights_curated"
+    assert "ATH" in airports  # Explore's European find is priced
+    assert "ZNZ" not in airports  # outside Europe the curated list decides
+    assert "BKK" in airports  # curated long-haul, so the map is not Europe-only
+    assert len(response.candidates) == 10  # 14-call cap - 1 Explore - 3 hotel estimates
+    assert flights.calls == 10
+    assert response.meta.filtered["outside_date_window"] == 0
+    assert response.meta.provider_calls_by_provider == {
+        "serpapi_google_travel_explore": 1,
+        "serpapi_google_flights": 10,
+        "fake_climate": 2,
+    }
+    assert any("fell inside your dates" in warning for warning in response.meta.warnings)
+
+
+def test_hybrid_keeps_explore_samples_that_fit_the_window():
+    class Flights:
+        name = "serpapi_google_flights"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def confirm(self, **kwargs) -> FlightOffer:
+            self.calls += 1
+            return FlightOffer(
+                origin="MXP",
+                destination=kwargs["destination"].airport,
+                departure_date=kwargs["departure_date"],
+                return_date=kwargs["return_date"],
+                duration_minutes=165,
+                stops=0,
+                price=120,
+                party_size=kwargs["travelers"],
+                provider=self.name,
+                fetched_at=datetime.now(UTC),
+            )
+
+    flights = Flights()
+    response = asyncio.run(
+        run_search(
+            build_request(),
+            live_settings(),
+            discovery=FakeExplore(build_candidates(), []),
+            climate=FakeClimate(),
+            flights=flights,
+        )
+    )
+
+    assert response.meta.discovery_mode == "explore"
+    assert len(response.candidates) == 3
+    assert flights.calls == 3  # shortlist confirmation only, no discovery lookups
+    assert not any("fell inside your dates" in warning for warning in response.meta.warnings)
+    assert all(candidate.cost is not None for candidate in response.candidates)
 
 
 def test_disabled_hotels_skip_lodging_and_keep_flight_confirmation():
@@ -320,14 +475,14 @@ def test_disabled_hotels_skip_lodging_and_keep_flight_confirmation():
         run_search(
             build_request(include_hotels=True),
             Settings(data_mode="live", serpapi_key="test-key", hotel_estimates_enabled=False),
-            discovery=FakeDiscovery(build_candidate()),
+            discovery=FakeMultiDiscovery(build_candidates()),
             climate=FakeClimate(),
             flights=flights,
             hotels=hotels,
         )
     )
 
-    assert flights.calls == 1
+    assert flights.calls == 3  # one confirmation per shortlisted sample
     assert hotels.calls == 0
     assert "serpapi_google_hotels" not in response.meta.provider_calls_by_provider
     assert response.meta.hotels_enabled is False
@@ -374,14 +529,14 @@ def test_hotels_are_not_searched_unless_requested():
         run_search(
             build_request(),  # include_hotels defaults to false
             live_settings(),  # server allows hotel estimates
-            discovery=FakeDiscovery(build_candidate()),
+            discovery=FakeMultiDiscovery(build_candidates()),
             climate=FakeClimate(),
             flights=flights,
             hotels=hotels,
         )
     )
 
-    assert flights.calls == 1
+    assert flights.calls == 3  # one confirmation per shortlisted sample
     assert hotels.calls == 0
     assert response.meta.hotels_enabled is True
     assert "serpapi_google_hotels" not in response.meta.provider_calls_by_provider
@@ -434,6 +589,27 @@ def test_live_search_without_injected_providers_shares_usage_counter(monkeypatch
     from app.services import discovery as discovery_module
     from app.services.usage import UsageService
 
+    class Flights:
+        name = "serpapi_google_flights"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def confirm(self, **kwargs) -> FlightOffer:
+            self.calls += 1
+            return FlightOffer(
+                origin="MXP",
+                destination=kwargs["destination"].airport,
+                departure_date=kwargs["departure_date"],
+                return_date=kwargs["return_date"],
+                duration_minutes=165,
+                stops=0,
+                price=120,
+                party_size=kwargs["travelers"],
+                provider=self.name,
+                fetched_at=datetime.now(UTC),
+            )
+
     usage_dir = Path(__file__).parents[1] / "data" / f"usage-test-{os.urandom(4).hex()}"
     usage_dir.mkdir(parents=True)
     service = UsageService(usage_dir)
@@ -442,13 +618,14 @@ def test_live_search_without_injected_providers_shares_usage_counter(monkeypatch
         discovery_module, "SerpApiExploreProvider", lambda *a, **k: FakeDiscovery(build_candidate())
     )
     monkeypatch.setattr(discovery_module, "OpenMeteoClimateProvider", lambda *a, **k: FakeClimate())
-    monkeypatch.setattr(discovery_module, "SerpApiFlightsProvider", lambda *a, **k: None)
+    monkeypatch.setattr(discovery_module, "SerpApiFlightsProvider", lambda *a, **k: Flights())
     monkeypatch.setattr(discovery_module, "SerpApiHotelsProvider", lambda *a, **k: None)
 
     try:
         response = asyncio.run(run_search(build_request(), live_settings()))
-        assert response.meta.serpapi_monthly_used == 1
-        assert service.serpapi.count() == 1
+        # One Explore call plus the shortlist fare confirmation.
+        assert response.meta.serpapi_monthly_used == 2
+        assert service.serpapi.count() == 2
     finally:
         shutil.rmtree(usage_dir, ignore_errors=True)
 

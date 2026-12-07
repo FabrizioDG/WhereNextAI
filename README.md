@@ -28,25 +28,27 @@ Continent/country targeting, example Japan (curated Flights fallback):
   budget per person, max flight hours, interests.
 - **Fixture mode**: 17-city synthetic dataset, no API calls, clearly labelled.
 - **Live mode**:
-  - SerpApi Google Travel Explore discovery, bounded by month and duration bucket.
-  - Party-total fares converted to per-person indicative fares.
+  - Hybrid discovery: Google Travel Explore names the destinations (1–4 searches), then
+    Google Flights prices your exact dates on those destinations only when fewer than three
+    Explore sample itineraries fall inside your window. Europe comes from Explore's own finds
+    (it is Europe-heavy); the rest of the world comes from the curated 46-airport list.
+  - Party-total fares converted to per-person fares.
   - Open-Meteo historical climate for the departure month across three sample years.
   - Deterministic weighted ranking; missing data excluded and weights renormalized.
-  - Top 3 shortlist with Google Flights fare re-check; Google Hotels lodging estimates only
-    when the search asks for them (UI checkbox, `include_hotels: true`, off by default — one
-    SerpApi search per shortlisted destination).
-  - **Destination targeting**: optional continent and country; empty means worldwide.
-    Non-European targets use date-specific Google Flights lookups on a global curated list,
-    because Explore is cheapest-first and Europe-heavy.
+  - Top 3 shortlist; Google Hotels lodging estimates only when the search asks for them (UI
+    checkbox, `include_hotels: true`, off by default — one SerpApi search per shortlisted
+    destination). Discovery already priced the fares, so the shortlist spends nothing on
+    Flights.
+  - **Destination targeting**: optional continent and country; empty means worldwide. The
+    curated list is filtered by scope before the lookups, so a narrow scope costs fewer searches.
   - **Flight alternatives**: the card shows the cheapest direct option (or fewest-stops
     alternative) next to the cheapest overall itinerary used for the budget.
   - **Independent controls**: "Hotel estimates" decides whether lodging is searched at all;
     "Budget covers" decides whether the budget compares the flight alone or flight + one
     lodging unit. Hotel filters (minimum rating 3.5/4.0/4.5, free cancellation, hotels only by
     default) appear only when lodging estimates are on.
-  - Far-window fallback: if the dates are beyond Explore's six-month window, bounded Google
-    Flights lookups on a curated 17-airport list produce date-specific candidates (labelled
-    "Flights fallback", narrower coverage).
+  - Dates: Explore samples keep the dates Google chose (they are real itineraries); the
+    Flights fallback prices exactly your dates and is labelled "Date-specific fares".
   - Per-person known costs with scope-aware verdicts (`within`/`over`/`unknown`), freshness
     and completeness labels.
   - MapLibre map and a comparison table.
@@ -79,7 +81,7 @@ Continent/country targeting, example Japan (curated Flights fallback):
 - **Search history**: every search is saved per user with its full result snapshot. The
   History page lists, paginates and deletes entries; "Reopen" restores the original form and
   results without new provider calls or refreshed prices.
-- **Persistent SQLite cache**: climate 180 days, Explore/Flights 1h, Hotels 6h. Repeated
+- **Persistent SQLite cache**: climate 180 days, Flights 1h, Hotels 6h. Repeated
   searches and backend restarts reuse provider responses instead of paying again.
 - **Transparency**: score coverage, filter counts, provider calls, SerpApi monthly usage,
   timestamps, limitations and "what this does not tell you".
@@ -138,10 +140,12 @@ GEOAPIFY_API_KEY=
 DATABASE_URL=sqlite:///./data/wherenext.db
 ```
 
-A cold live search makes **5 SerpApi calls** by default: 2 Explore (one month × two duration
-buckets) + 3 Flights. Turning on "Hotel estimates" adds up to 3 Hotels searches (8 total), so
-lodging is only paid for when it is wanted. Expect ~36 Open-Meteo requests for 12 destinations
-× 3 years. It takes a few seconds on a cold cache and near-zero provider calls on a repeat.
+A cold live search makes **2–11 SerpApi calls**: 1–4 Explore searches first, then either three
+Google Flights fare confirmations for the shortlist (when Explore samples already fit your
+dates) or up to 10 Flights lookups on the destinations Explore named (when they do not). The
+per-run cap is 14; turning on "Hotel estimates" adds up to 3 Hotels searches, so lodging is
+only paid for when it is wanted. Expect ~36 Open-Meteo requests for 12 destinations × 3 years.
+It takes a few seconds on a cold cache and near-zero provider calls on a repeat.
 The SerpApi monthly counter is stored in `data/usage/serpapi.json`; the cache, accounts and
 search history live in `data/wherenext.db`.
 
@@ -170,7 +174,7 @@ searches for the same destination/month/year tuple make **zero** Open-Meteo call
 | `SESSION_TTL_DAYS` | Session lifetime in days | `7` |
 | `SESSION_COOKIE_SECURE` | Require HTTPS for the session cookie | `false` |
 | `HISTORY_MAX_PER_USER` | Stored searches kept per user (oldest pruned) | `100` |
-| `SERPAPI_KEY` | Explore, Flights, Hotels | empty |
+| `SERPAPI_KEY` | Google Flights discovery, shortlist re-check, Hotels | empty |
 | `SERPAPI_MONTHLY_CAP` | Self-imposed monthly search cap | `250` |
 | `HOTEL_ESTIMATES_ENABLED` | Operator kill-switch for Google Hotels estimates | `true` |
 | `TAVILY_API_KEY` | Tavily destination research (activities, events, food, costs) | empty |
@@ -269,11 +273,11 @@ score before cost confirmation.
 ### Destination scope
 
 `continent` and `country` are optional; both empty searches anywhere. Country names are
-canonicalised against an ISO country/continent table. For non-European choices the app uses
-bounded Google Flights lookups on a curated global list (46 airports), because Explore is
-cheapest-first and returns mostly nearby European destinations from a Milan origin. Europe
-keeps the Explore flow. A country without a curated airport returns an explicit no-results
-reason rather than a generic empty page.
+canonicalised against an ISO country/continent table. Discovery runs on a curated global list
+(46 airports) with one date-specific Google Flights lookup per destination, because Google
+Flights cannot search without a destination. The list is filtered by scope before the lookups,
+and a country without a curated airport returns an explicit no-results reason rather than a
+generic empty page.
 
 The card may also show an **alternative flight**: the cheapest direct itinerary if the
 provider returned one, otherwise the cheapest option with the fewest stops. The budget still
@@ -370,7 +374,7 @@ Tavily/DeepSeek/Open-Meteo calls. Details in [docs/PROGRESS.md](docs/PROGRESS.md
 
 - **SerpApi**: free 250 searches/month. Every HTTP call is counted in
   `data/usage/serpapi.json` and the app stops at `SERPAPI_MONTHLY_CAP`. Identical requests
-  are served from SQLite for 1h (Explore/Flights) or 6h (Hotels).
+  are served from SQLite for 1h (Flights) or 6h (Hotels).
 - **Open-Meteo**: free non-commercial tier, 10,000 weighted calls/day; historical summaries
   cached 180 days; the 12-month climatology adds one archive request per shortlisted
   destination, cached 180 days.
@@ -399,11 +403,12 @@ Flight-provider alternatives to SerpApi, compared: [docs/FLIGHT_PROVIDER_OPTIONS
 - **Search history is a snapshot**: reopening does not refresh fares, weather or availability.
   Each entry stores the full response JSON (capped at `HISTORY_MAX_PER_USER` per user); deleting
   an account deletes its history.
-- **Fares are indicative** sample itineraries, not confirmed quotes; shortlisted fares are
-  re-checked on the sample dates but availability, taxes and bags remain unverified.
-- **Destination coverage**: Europe uses Explore; other continents/countries use a curated
-  46-airport global list with date-specific Flights lookups, so coverage is narrower and a
-  country without a curated airport returns no results.
+- **Fares are date-specific** Google Flights results for one stay length inside the window,
+  not quotes; availability, taxes and bags remain unverified, and other dates may price
+  differently.
+- **Destination coverage**: Europe is whatever Explore returns for the window (when it returns
+  nothing, the curated list takes over); outside Europe the curated 46-airport list decides,
+  because Explore answers from a Milan origin mostly with European cities.
 - **Flight alternatives** come from the same Flights response and are not separately checked;
   the budget still uses the cheapest overall itinerary.
 - **Full-trip estimates are researched ranges, not quotes**: daily spending and
@@ -430,9 +435,9 @@ Flight-provider alternatives to SerpApi, compared: [docs/FLIGHT_PROVIDER_OPTIONS
   snippets support it and falls back to the 17 curated airport profiles otherwise; a requested
   interest with no evidence counts as no match within a scored component.
 - **Occupancy**: one lodging unit for the party; multiple rooms/children are not modelled.
-- **Explore horizon**: live discovery covers the current month plus five; later windows use
-  the bounded Google Flights fallback (11 curated lookups, one sample stay length) and are
-  labelled "Flights fallback" with narrower coverage.
+- **Fallback breadth**: at most 10 of Explore's destinations are re-priced per run, chosen by
+  interest overlap and rotated across continents; `MAX_DISCOVERY_REQUESTS` widens it at one
+  extra SerpApi search per destination.
 - **Map basemap** is MapLibre demo tiles (Natural Earth) for development; a production
   basemap is a P4 decision.
 - **Schema**: SQLite tables are created with `create_all`; Alembic migrations are pending.

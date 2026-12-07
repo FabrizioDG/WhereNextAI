@@ -66,10 +66,11 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     # Engineering limits per run, not provider quotas.
-    max_travel_provider_requests: int = 10
-    # Far-window searches have no Explore discovery; each candidate costs a Flights lookup,
-    # so the run budget is higher. 10 lookups + 3 hotel estimates stays inside this cap.
-    max_far_window_requests: int = 14
+    # Cheapest first step: Explore discovery is billed per month/duration combination.
+    max_explore_requests: int = 4
+    # Then, only when too few sample itineraries fall inside the dates, one Google Flights
+    # lookup per destination: 11 lookups + 3 hotel estimates stays inside this cap.
+    max_discovery_requests: int = 14
     # Research breaker, not a product limit: 30 candidates × 2 searches = 60 per cold search.
     # The monthly Tavily cap (above) is the real budget.
     tavily_searches_per_run: int = 80

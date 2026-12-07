@@ -22,7 +22,7 @@ cases are covered as pytest tests rather than a separate harness.**
 | Phase | Scope | Exit criteria |
 |---|---|---|
 | **P0** ✅ | Provider contract spike, repo scaffold, fixture dataset, Pydantic schemas, README, one UI→API round trip | Fixture search returns schema-valid candidates in the browser; backend tests, lint, typecheck and build pass |
-| **P1** ✅ | SerpApi Explore discovery + Open-Meteo climate, deterministic ranking, result cards, MapLibre map, local weight sliders | Live search works with the user's keys; filters and scoring are deterministic and tested; all missing data labelled |
+| **P1** ✅ | SerpApi discover + Google Flights pricing, Open-Meteo climate, deterministic ranking, result cards, MapLibre map, local weight sliders (hybrid discovery since 2026-12-07) | Live search works with the user's keys; filters and scoring are deterministic and tested; all missing data labelled |
 | **P2** ✅ | Flights/hotel confirmation for the shortlist, known-cost comparison, SQLite cache; the destination detail page is delivered as the card popup in P2e | Per-person round-trip costs are consistent and clearly marked complete/partial/unknown |
 | **P2b** ✅ | Full-trip cost research (Tavily + DeepSeek + ECB rates), stored and reused; 12-month climate series and preference-aware scoring | Estimates are ranges with sources and confidence; fixture mode works without keys; budget full scope with honest verdicts |
 | **P2c** ✅ | Local accounts, cookie sessions, admin user management, per-user search history with stored snapshots | Login required; admin CRUD; history reopen without provider calls and without leaking other users' entries |
@@ -34,8 +34,12 @@ cases are covered as pytest tests rather than a separate harness.**
 
 ## P1 scope (implemented)
 
-1. **Live discovery** through SerpApi Google Travel Explore, using month and travel-duration
-   buckets because exact-date Explore queries are empty and month+dates is rejected.
+1. **Live discovery** is hybrid, cheapest step first: Google Travel Explore names the
+   destinations for the requested month/duration bucket (1–4 searches), and when fewer than
+   three of its sample itineraries fall inside the requested dates, Google Flights prices the
+   requested dates on those same destinations (one lookup each, inside the 14-call run cap).
+   The curated 46-airport list is only used when Explore names nothing. P1 originally shipped
+   Flights-only on that list; Explore returned the breadth but chose its own sample dates.
 2. **Per-person fares**: measured live behavior shows `flight_price` is the total for the
    requested party; the adapter divides by party size and labels the basis.
 3. **Climate enrichment** through Open-Meteo historical archive: three sample years for the
@@ -71,13 +75,13 @@ cases are covered as pytest tests rather than a separate harness.**
 4. **Comparison table** and shortlist cards with flight/lodging/known total, freshness and a
    scope-aware `within`/`over`/`unknown` budget verdict. Daily living spending stays outside
    both scopes, so no total is presented as a complete trip budget.
-5. **Persistent SQLite cache** for climate summaries (180 days), Explore (1h), Flights (1h)
-   and Hotels (6h); repeated searches and restarts reuse stored provider responses.
+5. **Persistent SQLite cache** for climate summaries (180 days), discovery fares (1h), Flights
+   (1h) and Hotels (6h); repeated searches and restarts reuse stored provider responses.
 6. **Budget guard allocation**: shortlist size is reduced when the remaining per-run call
    budget cannot cover one/two calls per destination (a hotel search is reserved only when
    `include_hotels` is true and the server allows it).
-7. **Destination targeting**: optional continent/country; non-European targets use bounded
-   Google Flights lookups on a global curated list because Explore is Europe-heavy.
+7. **Destination targeting**: optional continent/country; the curated global list is filtered
+   by scope before the lookups, so a narrow scope costs fewer searches.
 8. **Flight alternatives**: cheapest overall plus cheapest direct/fewest-stops itinerary.
 9. **Tests**: 56 backend tests including SQLite cache reuse across provider instances,
    Flights/Hotels parsing, hotel toggles, budget scopes, hotel filters, destination targeting,
@@ -103,9 +107,11 @@ cases are covered as pytest tests rather than a separate harness.**
   climate; missing keys or exhausted quota fail with a clear `503`.
 - **Provider adapters behind a small Protocol** (`DiscoveryProvider`): fixture and SerpApi
   implementations; a separate climate provider. Each adapter has its own TTL cache.
-- **Explore is called by month and duration bucket**, not by exact dates: live probes showed
-  exact-date Explore searches return empty and `month`+dates is rejected. Returned sample
-  itineraries are filtered to the requested window and trip length.
+- **Discovery is hybrid**: Google Explore names the destinations for the month and duration
+  bucket (its samples keep Google's own dates), and Google Flights prices the requested dates
+  on those destinations only when too few samples fit the window. The fallback pool is Explore's
+  European finds plus the curated 46 airports for the rest of the world, because Explore answers
+  from a Milan origin mostly with European cities.
 - **Party-total fares are converted per person** using the quoted party size; the basis and
   limitations are attached to every offer.
 - **Secrets** come from the project-root `.env` via pydantic-settings and are `SecretStr`.
@@ -119,9 +125,9 @@ cases are covered as pytest tests rather than a separate harness.**
 
 Verified contracts and measured live behavior are in [PROVIDERS.md](PROVIDERS.md).
 
-- **Discovery** uses Google Travel Explore month/duration buckets. It cannot express exact
-  user dates, so live results are sample itineraries filtered to the requested window. This
-  is honest but coverage is partial; exact-date confirmation is P2 with Google Flights.
+- **Discovery** prices the requested dates on a curated destination list: one Google Flights
+  lookup per airport, 11 per run. Coverage is narrower than Google's own destination search;
+  the curated list is the product's discovery universe.
 - **Price basis is now measured, not assumed**: `flight_price` scales with the party size
   (double for two adults on 35 identical itineraries), so the adapter divides by party size.
   Taxes, fees, bags and availability remain unverified.
@@ -133,7 +139,7 @@ Verified contracts and measured live behavior are in [PROVIDERS.md](PROVIDERS.md
 ## Cost and reliability guardrails
 
 - `DATA_MODE=fixture|live`; no silent substitution.
-- Per-run engineering limits: 10 travel-provider calls and 5 LLM calls (configurable). Tavily
+- Per-run engineering limits: 14 travel-provider calls and 5 LLM calls (configurable). Tavily
   moves in P2e from the 12-call per-run cap to a monthly cap plus a per-run loop breaker; the
   "3 deep-research destinations" cap becomes "every candidate that passes the hard filters".
   AGENTS.md must be updated in the same change.
@@ -144,9 +150,10 @@ Verified contracts and measured live behavior are in [PROVIDERS.md](PROVIDERS.md
 
 ## Main risks
 
-1. **Explore coverage** does not match flexible-date/exact-duration requirements; sample
-   itineraries are filtered, so some valid trips never appear. P2 confirms only the sample
-   dates, not arbitrary dates.
+1. **Sample-date coverage** caps the cheap path: Explore returns destinations only when it can
+   produce an itinerary for that month and duration bucket, and the fallback re-prices at most
+   ten of the destinations it named. Raising `MAX_DISCOVERY_REQUESTS` widens it at one SerpApi
+   search per destination.
 2. **Fare uncertainty**: party-total basis is measured, but taxes, fees, bags and live
    availability are not. Shortlisted fares are re-checked but still not booking guarantees.
 3. **Cost completeness**: full-trip totals combine a confirmed flight, one researched lodging

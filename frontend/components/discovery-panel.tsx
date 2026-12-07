@@ -41,6 +41,7 @@ const FILTER_LABELS: Record<string, string> = {
 };
 
 const PROVIDER_LABELS: Record<string, string> = {
+  serpapi_google_flights: "SerpApi",
   serpapi_google_travel_explore: "SerpApi",
   open_meteo_historical: "Open-Meteo",
   fixture: "fixture",
@@ -489,7 +490,7 @@ export function DiscoveryPanel({
         <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs leading-relaxed text-stone-600">
             {isLive
-              ? `Live mode: SerpApi Explore + Open-Meteo, bounded per run. Fares are indicative, not quotes.${
+              ? `Live mode: SerpApi Google Flights + Open-Meteo, bounded per run. Fares are date-specific, not quotes.${
                   budgetScope === "full"
                     ? " Full-trip estimates add up to 6 Tavily searches + 5 LLM calls, cached 90 days."
                     : ""
@@ -552,7 +553,7 @@ export function DiscoveryPanel({
               ) : null}
               {response.meta.discovery_mode === "flights_curated" ? (
                 <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] font-medium text-amber-300">
-                  Flights fallback
+                  Date-specific fares
                 </span>
               ) : null}
             </div>

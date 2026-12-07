@@ -384,16 +384,19 @@ def test_live_search_attaches_shortlist_cost_and_meta():
     assert response.candidates[0].budget_verdict == "within"
 
 
-class ExplodingDiscovery:
-    name = "unused_discovery"
-
-    async def search(self, request: SearchRequest) -> ProviderResult:
-        raise AssertionError("Explore must not be called for a targeted non-European scope")
-
-
 class TrackingFlights(FakeFlights):
     def __init__(self) -> None:
         self.calls = 0
+
+
+class EmptyExplore:
+    """Explore found nothing for the window: the hybrid prices the curated list."""
+
+    name = "serpapi_google_travel_explore"
+    calls = 1
+
+    async def search(self, request: SearchRequest) -> ProviderResult:
+        return ProviderResult(candidates=[], provider_calls=1, destinations=[])
 
 
 def test_non_european_country_uses_curated_flights():
@@ -410,10 +413,9 @@ def test_non_european_country_uses_curated_flights():
                 latest_return=(date.today() + timedelta(days=70)).isoformat(),
             ),
             Settings(data_mode="live", serpapi_key="test", hotel_estimates_enabled=True),
-            discovery=ExplodingDiscovery(),
+            discovery=EmptyExplore(),
             climate=FakeClimate(),
             flights=flights,
-            hotels=FakeHotels(),
         )
     )
 
@@ -421,4 +423,6 @@ def test_non_european_country_uses_curated_flights():
     assert {candidate.destination.country for candidate in response.candidates} == {"Japan"}
     assert response.meta.shortlist
     assert flights.calls == 2  # Tokyo + Osaka
-    assert any("selected continent/country" in warning for warning in response.meta.warnings)
+    assert any(
+        "date-specific Google Flights lookup" in warning for warning in response.meta.warnings
+    )

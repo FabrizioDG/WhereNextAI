@@ -8,7 +8,7 @@ import httpx
 from app.config import Settings
 from app.db import get_cache
 from app.models.schemas import Candidate, SearchMeta, SearchRequest, SearchResponse
-from app.places import continent_for_country, matches_destination_scope, scope_label
+from app.places import matches_destination_scope, scope_label
 from app.providers.base import ProviderResult
 from app.providers.deepseek import DeepSeekJSON
 from app.providers.fixtures import (
@@ -36,12 +36,19 @@ from app.services.destination_research import (
     ResearchTotals,
     research_candidates,
 )
-from app.services.far_window import discover_with_flights
+from app.services.flights_discovery import (
+    discover_with_flights,
+    discovery_pool,
+    sample_nights,
+)
 from app.services.scoring import score_candidates
 from app.services.usage import SerpApiUsage, get_usage_service
 
 logger = logging.getLogger(__name__)
 MAX_CANDIDATES = 30
+# Fewer in-window Explore samples than a full shortlist means the window is too narrow for
+# Google's sample dates: price the same destinations for the requested dates instead.
+MIN_IN_WINDOW = 3
 
 
 class LiveProvidersUnavailable(RuntimeError):
@@ -112,13 +119,6 @@ def cap_candidates(candidates: list[Candidate]) -> tuple[list[Candidate], int]:
     return ordered[:MAX_CANDIDATES], len(candidates) - MAX_CANDIDATES
 
 
-def _run_cap(settings: Settings, far_window: bool) -> int:
-    """Far-window runs need one Flights lookup per candidate, so they get a higher cap."""
-    if far_window:
-        return max(settings.max_travel_provider_requests, settings.max_far_window_requests)
-    return settings.max_travel_provider_requests
-
-
 def _no_results_reason(
     request: SearchRequest, result: ProviderResult, filtered: dict[str, int]
 ) -> str:
@@ -153,9 +153,9 @@ def _no_results_reason(
         )
     detail = f" ({'; '.join(reasons)})" if reasons else ""
     return (
-        f"{len(result.candidates)} sample itineraries were found, but none passed your hard "
-        f"filters{detail}. Google Explore chooses the sample dates inside each month, so widen "
-        "the date window or the trip length and search again."
+        f"{len(result.candidates)} priced itineraries were found, but none passed your hard "
+        f"filters{detail}. Widen the date window, trip length or flight-time cap and search "
+        "again."
     )
 
 
@@ -283,8 +283,7 @@ async def _live_search(
 
     usage = get_usage_service().serpapi
     monthly_remaining = usage.remaining(settings.serpapi_monthly_cap)
-    max_calls = min(settings.max_travel_provider_requests, monthly_remaining)
-    if max_calls <= 0:
+    if monthly_remaining <= 0:
         raise LiveProvidersUnavailable(
             f"Monthly SerpAPI self-imposed cap of {settings.serpapi_monthly_cap} searches reached."
         )
@@ -295,7 +294,7 @@ async def _live_search(
         discovery_provider = SerpApiExploreProvider(
             api_key,
             client=client,
-            max_calls=max_calls,
+            max_calls=min(settings.max_explore_requests, monthly_remaining),
             cache=cache,
         )
         climate_provider = OpenMeteoClimateProvider(client=client, cache=cache)
@@ -350,14 +349,6 @@ def _build_researcher(settings: Settings, *, client, cache):
     )
 
 
-def _targets_non_europe(request: SearchRequest) -> bool:
-    if request.continent:
-        return request.continent != "Europe"
-    if request.country:
-        return continent_for_country(request.country) != "Europe"
-    return False
-
-
 async def _execute_live(
     request: SearchRequest,
     settings: Settings,
@@ -370,67 +361,48 @@ async def _execute_live(
     usage: SerpApiUsage | None,
     monthly_remaining: int | None,
 ) -> SearchResponse:
-    far_window = False
-    targeted = False
-    fallback_calls = 0
-
-    # A disabled hotel estimate must not spend SerpApi searches, even when a provider is
-    # injected; the shortlist then carries flight costs only.
+    # Hybrid discovery: Explore names the destinations cheaply; when too few of its sample
+    # itineraries fall inside the requested dates, the same destinations (Europe, where Explore
+    # is strong) plus the curated list (rest of the world) are re-priced on the exact dates.
     if not settings.hotel_estimates_enabled:
         hotels = None
 
-    def fallback_budget(already_used: int) -> int:
-        budget = max(0, _run_cap(settings, far_window=True) - SHORTLIST_SIZE)
+    result = await discovery.search(request)
+    explore_calls = result.provider_calls
+    prepared, _ = _prepare(request, result.candidates)
+    in_window = len(prepared)
+    curated_flights = False
+    flights_discovery_calls = 0
+
+    # Nothing usable at all always gets a second chance; a thin result only when Explore named
+    # destinations to re-price, so a provider that answered with a few usable itineraries is
+    # not overruled by ten lookups on the curated list.
+    needs_flights = in_window == 0 or (in_window < MIN_IN_WINDOW and result.destinations)
+    if flights is not None and needs_flights:
+        budget = settings.max_discovery_requests - explore_calls - SHORTLIST_SIZE
         if monthly_remaining is not None:
-            budget = min(budget, max(0, monthly_remaining - already_used))
-        return budget
-
-    if flights is not None and _targets_non_europe(request):
-        targeted = True
-        budget = fallback_budget(0)
+            budget = min(budget, monthly_remaining - explore_calls)
         if budget > 0:
-            fallback = await discover_with_flights(
-                request, flights, max_calls=budget, context="targeted"
+            flights_result = await discover_with_flights(
+                request,
+                flights,
+                max_calls=budget,
+                pool=discovery_pool(result.destinations),
             )
-            fallback_calls = fallback.provider_calls
+            curated_flights = True
+            flights_discovery_calls = flights_result.provider_calls
             result = ProviderResult(
-                candidates=fallback.candidates,
-                provider_calls=fallback.provider_calls,
-                warnings=fallback.warnings,
-                no_results_reason=fallback.no_results_reason,
-                preconfirmed_flights=True,
+                candidates=flights_result.candidates,
+                provider_calls=explore_calls + flights_discovery_calls,
+                warnings=[*result.warnings, *flights_result.warnings],
+                no_results_reason=flights_result.no_results_reason,
+                destinations=result.destinations,
             )
-        else:
-            message = "No provider-call budget left for the targeted Google Flights lookups."
-            result = ProviderResult(
-                candidates=[],
-                provider_calls=0,
-                warnings=[message],
-                no_results_reason=message,
+            result.warnings.append(
+                f"Only {in_window} sample itineraries fell inside your dates, so the fares "
+                "below were priced with Google Flights on Explore's European finds plus the "
+                "curated list for the rest of the world."
             )
-    else:
-        result = await discovery.search(request)
-        if result.out_of_horizon and flights is not None:
-            budget = fallback_budget(result.provider_calls)
-            if budget > 0:
-                far_window = True
-                fallback = await discover_with_flights(
-                    request, flights, max_calls=budget
-                )
-                fallback_calls = fallback.provider_calls
-                result = ProviderResult(
-                    candidates=fallback.candidates,
-                    provider_calls=result.provider_calls + fallback.provider_calls,
-                    warnings=[*result.warnings, *fallback.warnings],
-                    no_results_reason=fallback.no_results_reason,
-                    preconfirmed_flights=True,
-                )
-            else:
-                result.warnings.append(
-                    "No provider-call budget left for the far-window Google Flights lookups."
-                )
-
-    curated_flights = far_window or targeted
 
     candidates, filtered = _prepare(request, result.candidates)
     no_results_reason = (
@@ -467,10 +439,10 @@ async def _execute_live(
             "interests."
         )
     calls_by_provider: dict[str, int] = {}
-    if curated_flights:
-        calls_by_provider[flights.name] = fallback_calls
-    else:
-        calls_by_provider[discovery.name] = result.provider_calls
+    if explore_calls:
+        calls_by_provider[discovery.name] = explore_calls
+    if flights_discovery_calls:
+        calls_by_provider[flights.name] = flights_discovery_calls
     if climate_result.provider_calls:
         calls_by_provider[climate.name] = climate_result.provider_calls
 
@@ -489,11 +461,11 @@ async def _execute_live(
             "COST_RESEARCH_ENABLED): full-trip and lodging estimates stay unknown."
         )
     if flights is not None and candidates:
-        remaining_run = _run_cap(settings, curated_flights) - result.provider_calls
+        remaining_run = settings.max_discovery_requests - result.provider_calls
         if monthly_remaining is not None:
             remaining_run = min(remaining_run, monthly_remaining - result.provider_calls)
-        # One Flights confirmation per candidate, unless the curated lookup already priced it,
-        # plus one Hotels search when the user asked for lodging estimates.
+        # Discovery already priced the requested dates, so only the hotel search is left when
+        # the user asked for lodging estimates.
         per_candidate = 0 if curated_flights else 1
         if hotels is not None and request.include_hotels:
             per_candidate += 1
@@ -542,24 +514,15 @@ async def _execute_live(
     )
     warnings.extend(monthly.warnings)
 
-    if not candidates and not curated_flights:
+    if curated_flights:
         warnings.append(
-            "Explore returns sample itineraries inside a month; exact dates are chosen by the "
-            "provider, not by the app."
-        )
-    if far_window:
-        warnings.append(
-            "Far-window fares are Google Flights results for one sample stay length; other "
-            "dates inside your window may price differently."
-        )
-    elif targeted:
-        warnings.append(
-            "Targeted region fares are Google Flights results for one sample stay length; "
-            "the curated list does not cover every country."
+            f"Fares were priced for one {sample_nights(request)}-night stay starting "
+            f"{request.earliest_departure.isoformat()}; other dates in your window may price "
+            "differently."
         )
     else:
         warnings.append(
-            "Explore discovery fares are indicative sample itineraries, not confirmed quotes; "
+            "Discovery fares are indicative sample itineraries, not confirmed quotes; "
             "shortlisted fares were re-checked but remain subject to availability."
         )
     if request.budget_scope == "flights":
