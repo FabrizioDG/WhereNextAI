@@ -60,7 +60,11 @@ Scoring defaults: budget 35%, climate 25%, interests 20%, logistics 10%, context
 
 ## Cost and reliability guardrails
 - `DATA_MODE=fixture|live` (fixture clearly labeled throughout). No silent substitution of demo values into live data.
-- Configurable per-run limits: start with max 10 travel-provider requests, 12 Tavily calls, 3 deep-research destinations, 5 LLM calls per research run; track counts before issuing calls. Stop gracefully with partial results. These are engineering defaults, not provider quotas.
+- Configurable per-run limits: max 10 travel-provider requests. Tavily destination research
+  runs on every candidate that passes the hard filters, bounded by a monthly cap
+  (1,000 credits) plus per-run breakers (80 searches, 40 LLM extractions); deep-research and
+  chat limits apply in P3. Track counts before issuing calls. Stop gracefully with partial
+  results. These are engineering defaults, not provider quotas.
 - Cache identical requests with permitted TTLs; deduplicate in-flight calls. Use concurrency limits, timeouts, bounded retries for transient errors, backoff on 429 and explicit errors for exhausted quotas. No unlimited agent loops. No background paid searches by default.
 - Show estimated usage/cost from configurable verified tariffs; distinguish measured tokens and estimated monetary costs. Keep runtime API spending separate from harness coding costs.
 - Environment keys: `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL=https://api.deepseek.com`, `DEEPSEEK_MODEL`, `SERPAPI_KEY`, `TAVILY_API_KEY`, optional `GEOAPIFY_API_KEY`, `DATABASE_URL`, `DATA_MODE`. Verify model IDs against https://api-docs.deepseek.com/quick_start/pricing/ .

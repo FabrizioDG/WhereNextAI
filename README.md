@@ -52,18 +52,15 @@ Continent/country targeting, example Japan (curated Flights fallback):
   - MapLibre map and a comparison table.
 - **Local weight sliders**: changing weights re-ranks candidates in the browser without any
   API call.
-- **Full-trip budget**: the third budget scope estimates flight + one lodging unit + daily
-  spending (meals, local transport, attractions). Daily spending and research lodging come
-  from a deterministic Tavily query cascade + one DeepSeek extraction per attempt (max 3
-  destinations, `COST_RESEARCH_MAX_SEARCHES` attempts each, default 2), converted to EUR with
-  ECB reference rates and stored in SQLite for 90 days (partial results for 30). If the first
-  query yields no usable ranges, the next one targets what is still missing. Results show
-  min–max ranges, confidence, sources and explicit `complete`/`partial`/`unknown`
-  completeness. With SerpApi hotel quotes on, lodging is quoted and only daily spending is
-  researched; with them off, lodging is also a research estimate. The card's cost popup lists
-  the Google Hotels properties behind the nightly range (cheapest → median), with each
-  property's nightly "from" price, stay total, type, rating and a link to Google Hotels for the
-  same dates and occupancy.
+- **Destination research (P2e, in progress)**: every candidate that passes the hard filters
+  gets two Tavily searches (activities/events/food; local costs) and one DeepSeek extraction
+  returning daily and nightly ranges, a fit score per *free-text* interest, and up to five
+  sourced highlights with event dates. Each report is stored in `destination_reports`
+  (destination + travel year + month + prompt version, 90 days; partial reports 30) and
+  attached to the candidate, so a repeat search costs no Tavily credits. The full-trip
+  budget already uses the researched ranges; the interest fit and the highlights feed the
+  ranking and the card popup in the next slices. Prices without a supporting snippet, events
+  outside the travel window and unsourced highlights are dropped.
 - **Climate preferences and 12-month climatology**: a preference selector (mild / warm and
   dry / hot / cool and dry) is blended into the climate score, and shortlisted cards show a
   12-month comfort strip with the best months and the travel month highlighted. Both use the
@@ -133,7 +130,8 @@ DEEPSEEK_MODEL=deepseek-flash
 TAVILY_API_KEY=
 COST_RESEARCH_ENABLED=true
 COST_RESEARCH_TTL_DAYS=90
-MAX_COST_RESEARCH_DESTINATIONS=3
+TAVILY_SEARCHES_PER_RUN=80
+LLM_CALLS_PER_RUN=40
 GEOAPIFY_API_KEY=
 DATABASE_URL=sqlite:///./data/wherenext.db
 ```
@@ -173,12 +171,12 @@ searches for the same destination/month/year tuple make **zero** Open-Meteo call
 | `SERPAPI_KEY` | Explore, Flights, Hotels | empty |
 | `SERPAPI_MONTHLY_CAP` | Self-imposed monthly search cap | `250` |
 | `HOTEL_ESTIMATES_ENABLED` | Operator kill-switch for Google Hotels estimates | `true` |
-| `TAVILY_API_KEY` | Deep research search/extract (P3) and full-trip cost research | empty |
-| `COST_RESEARCH_ENABLED` | Operator kill-switch for Tavily/DeepSeek cost research | `true` |
-| `COST_RESEARCH_TTL_DAYS` | Reuse researched costs for this many days before refreshing | `90` |
-| `MAX_COST_RESEARCH_DESTINATIONS` | Destinations researched per search | `3` |
-| `COST_RESEARCH_MAX_SEARCHES` | Tavily queries tried per destination when data is missing | `2` |
-| `TAVILY_MONTHLY_CAP` | Self-imposed Tavily credit ceiling for the header strip | `1000` |
+| `TAVILY_API_KEY` | Tavily destination research (activities, events, food, costs) | empty |
+| `COST_RESEARCH_ENABLED` | Operator kill-switch for destination research | `true` |
+| `COST_RESEARCH_TTL_DAYS` | Reuse a stored report for this many days (partial: 30) | `90` |
+| `TAVILY_SEARCHES_PER_RUN` | Per-run research breaker (2 searches per destination) | `80` |
+| `LLM_CALLS_PER_RUN` | Per-run extraction breaker (1 per destination) | `40` |
+| `TAVILY_MONTHLY_CAP` | Self-imposed monthly Tavily ceiling (also the research budget) | `1000` |
 | `OPEN_METEO_DAILY_REQUEST_CAP` | Approximate Open-Meteo request ceiling for the strip | `10000` |
 | `DEEPSEEK_API_KEY` | LLM extraction, synthesis, chat (P3) | empty |
 | `DEEPSEEK_BASE_URL` | OpenAI-compatible base URL | `https://api.deepseek.com` |
@@ -371,13 +369,14 @@ Tavily/DeepSeek/Open-Meteo calls. Details in [docs/PROGRESS.md](docs/PROGRESS.md
 - **Open-Meteo**: free non-commercial tier, 10,000 weighted calls/day; historical summaries
   cached 180 days; the 12-month climatology adds one archive request per shortlisted
   destination, cached 180 days.
-- **Tavily**: free 1,000 credits/month. Full-trip cost research uses up to
-  `COST_RESEARCH_MAX_SEARCHES` basic searches (1 credit each, default 2) per uncached
-  destination, max 3 destinations per search; results are stored in SQLite for 90 days, so
-  repeat searches cost no Tavily credits.
-- **DeepSeek**: paid per token (`deepseek-flash`). Cost research uses at most one extraction
-  per search attempt (default cap 5 LLM calls per search run, output ceiling 2,000 tokens,
-  thinking disabled). Tariffs are not converted into a displayed cost estimate yet.
+- **Tavily**: free 1,000 credits/month. Destination research uses two basic searches (1 credit
+  each) per uncached destination for every candidate that passes the hard filters: about 60
+  searches for 30 candidates, i.e. ~16 cold searches per month. `TAVILY_SEARCHES_PER_RUN` (80)
+  is only a loop breaker; the monthly counter enforces `TAVILY_MONTHLY_CAP`, and a stored
+  report costs no credits for 90 days.
+- **DeepSeek**: paid per token (`deepseek-flash`). One extraction per researched destination
+  (output ceiling 2,000 tokens, thinking disabled), capped by `LLM_CALLS_PER_RUN` (40) and by
+  the remaining research budget. Tariffs are not converted into a displayed cost estimate yet.
 - **Frankfurter (ECB)**: free, no key; one rate request per non-EUR currency per day, cached
   24h.
 - **Geoapify**: 3,000 credits/day; optional, verified with one geocode call, not used yet.
@@ -405,12 +404,12 @@ Flight-provider alternatives to SerpApi, compared: [docs/FLIGHT_PROVIDER_OPTIONS
 - **Full-trip estimates are researched ranges, not quotes**: daily spending and
   research lodging come from web snippets and an LLM extraction, can be wide or stale, and
   carry `low`/`medium`/`high` confidence plus sources. Exactly one lodging unit is assumed;
-  taxes, fees, bags and incidentals may be missing. When research fails, totals stay
-  `partial`/`unknown` instead of being guessed. The initial candidate ranking still cannot
-  score budget (only the 3 researched destinations). There is no monthly Tavily/DeepSeek
-  quota counter yet — only the per-run caps (3 destinations ×
-  `COST_RESEARCH_MAX_SEARCHES`, plus the LLM call limit). Research queries contain the
-  destination, country and month, never personal data.
+  taxes, fees, bags and incidentals may be missing. A failed or partial report leaves totals
+  `partial`/`unknown` instead of guessing, and candidates the per-run budget cannot cover are
+  labelled as unresearched. The ranking does not score budget or the researched interest fit
+  yet; that wiring is the next slice. Tavily usage is charged to the monthly counter before
+  the call; DeepSeek has a per-run call cap plus the account balance in the usage strip.
+  Research queries contain the destination, country and month, never personal data.
 - **Usage is partly account-wide**: the official DeepSeek API exposes only
   `GET /user/balance`, not total spend; the dashboard total includes other tools (such as the
   coding harness). The strip shows that balance; DeepSeek token counts remain per-search
@@ -422,8 +421,9 @@ Flight-provider alternatives to SerpApi, compared: [docs/FLIGHT_PROVIDER_OPTIONS
   free cancellation and hotels-only vs rentals. Room capacity and taxes are not verified.
 - **Climate**: monthly values are historical averages, not forecasts; the preference tokens are
   a small fixed vocabulary (mild/warm/hot/cool/dry) and unknown tokens are ignored.
-- **Interest coverage is partial**: only 17 curated airport profiles; other destinations show
-  "No interest profile" and lower coverage.
+- **Interest coverage is partial**: the score still uses the 17 curated airport profiles and
+  exact tag overlap; the researched per-interest fit is stored and attached to the candidate
+  but not scored yet.
 - **Occupancy**: one lodging unit for the party; multiple rooms/children are not modelled.
 - **Explore horizon**: live discovery covers the current month plus five; later windows use
   the bounded Google Flights fallback (11 curated lookups, one sample stay length) and are

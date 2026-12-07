@@ -229,6 +229,46 @@ class CostEstimate(BaseModel):
     assumptions: list[str] = Field(default_factory=list)
 
 
+class InterestFit(BaseModel):
+    """How well the researched evidence supports one requested free-text interest."""
+
+    interest: str
+    score: float | None = Field(default=None, ge=0, le=100)
+    rationale: str | None = None
+
+
+class ReportHighlight(BaseModel):
+    """One sourced activity, event or food lead from the destination research."""
+
+    kind: Literal["activity", "event", "food"]
+    title: str
+    summary: str | None = None
+    event_date: date | None = None
+    source_url: str | None = None
+
+
+class DestinationReport(BaseModel):
+    """Per-destination web research, persisted so Tavily is never paid for twice."""
+
+    stable_id: str
+    travel_year: int
+    month: int = Field(ge=1, le=12)
+    version: int
+    fetched_at: datetime
+    # True when a mandatory range is missing: ranked provisionally and refreshed sooner.
+    partial: bool = False
+    daily_spending_min: float | None = None
+    daily_spending_max: float | None = None
+    daily_spending_basis: str | None = None
+    daily_spending_detail: str | None = None
+    lodging_nightly_min: float | None = None
+    lodging_nightly_max: float | None = None
+    confidence: Literal["low", "medium", "high"] | None = None
+    interest_fit: list[InterestFit] = Field(default_factory=list)
+    highlights: list[ReportHighlight] = Field(default_factory=list)
+    sources: list[CostSource] = Field(default_factory=list)
+
+
 class Candidate(BaseModel):
     destination: Destination
     flight: FlightOffer | None = None
@@ -236,6 +276,7 @@ class Candidate(BaseModel):
     climate: ClimateSummary | None = None
     monthly_climate: list[MonthlyClimate] | None = None
     cost: CostEstimate | None = None
+    report: DestinationReport | None = None
     shortlisted: bool = False
     budget_verdict: Literal["within", "over", "unknown"] | None = None
     score: float | None = None

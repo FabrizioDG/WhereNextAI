@@ -88,7 +88,9 @@ async def enrich_shortlist(
         if needs_research:
             try:
                 research = await cost_researcher.estimate(
-                    candidate.destination, flight.departure_date.month
+                    candidate.destination,
+                    flight.departure_date.month,
+                    flight.departure_date.year,
                 )
             except ProviderError as exc:
                 candidate.warnings.append(f"Cost research failed: {exc}")

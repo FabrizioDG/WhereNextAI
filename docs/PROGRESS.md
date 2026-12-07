@@ -9,16 +9,16 @@ and the cost popup)._
 |---|---|
 | Phase | P2 core complete, plus **P2a** diagnostics, **P2b** full-trip costs/climate, **P2c** accounts/history, the **far-window fallback**, **budget scopes** and **destination targeting**; P2d reduced and P2e planned (2026-12-07) |
 | End-to-end | login → search → discovery → hard filters → climate → scoring → shortlist costs/research → full-trip budget → snapshot saved to history → reopen |
-| Live mode | SerpApi Explore + Flights; Hotels only when requested; Open-Meteo summaries and 12-month climatology; Tavily + DeepSeek cost research for the `full` scope; SerpApi is capped and counted |
+| Live mode | SerpApi Explore + Flights; Hotels only when requested; Open-Meteo summaries and 12-month climatology; Tavily + DeepSeek destination research for every hard-filtered candidate (costs, interest fit, highlights); SerpApi and Tavily are capped and counted |
 | Fixture mode | 17-city synthetic dataset with synthetic climate, cost ranges and search history; no keys, no provider calls |
 | Accounts | local SQLite accounts, scrypt hashes, HttpOnly session cookies, admin manages sign-ins; first admin from `ADMIN_EMAIL`/`ADMIN_PASSWORD` |
-| Costs | researched min–max ranges persisted in `destination_costs` (destination + month + prompt version), reused for `COST_RESEARCH_TTL_DAYS` (90) |
-| Tests | **107 backend tests pass** (1 sandbox-blocked `tmp_path` case errors) |
+| Costs | researched min–max ranges inside `destination_reports` (destination + travel year + month + prompt version), reused for 90 days (partial 30) |
+| Tests | **113 backend tests pass** (1 sandbox-blocked `tmp_path` case errors) |
 | Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
 | SerpApi usage | **114 / 250** searches in 2026-12 (`data/usage/serpapi.json`, after the live full-trip smoke) |
-| Next | P2e A2 (research pipeline + Tavily budget), then A3/A4; P2d evaluation fixtures still pending |
+| Next | P2e A3 (budget + interests in the initial ranking, sliders), then A4 (popup); P2d evaluation fixtures still pending |
 
-## Planned next slice — P2d/P2e (decided 2026-12-07, not implemented)
+## Planned next slice — P2d/P2e (decided 2026-12-07; A1 and A2 implemented)
 
 **Scope decision.** P2d was cut to the Alembic baseline and the evaluation fixtures: multi-room
 occupancy/taxes and the country-level cost prior are dropped, and the destination detail page
@@ -49,13 +49,64 @@ are fixed, and `AGENTS.md` must be updated with the same numbers.
 **Trade-off accepted**: cold latency grows to roughly 20–40 s because research runs before
 scoring. Two-phase rendering (results first, re-rank on SSE completion) is deferred.
 
-**Implementation order (A1 done 2026-12-07).** A1 (Alembic + table) is implemented and tested;
-remaining: A2 research pipeline + persistence (this is where the settings and Tavily caps move:
-`TAVILY_MONTHLY_CAP` already exists and is shown in the usage strip, the per-run breaker and the
-removal of the three old caps happen with the pipeline that consumes them); A3 budget/interests
-scoring + sliders; A4 popup; A5 dirty-evidence tests + docs.
+**Implementation order (A1 and A2 done 2026-12-07).** A1 (Alembic + table) and A2 (research
+pipeline + Tavily budget) are implemented and tested. Remaining: A3 budget/interests scoring +
+sliders; A4 popup; A5 dirty-evidence tests + docs. The three old caps (`MAX_TAVILY_CALLS`,
+`MAX_COST_RESEARCH_DESTINATIONS`, `COST_RESEARCH_MAX_SEARCHES`) are gone, replaced by the
+monthly cap plus `TAVILY_SEARCHES_PER_RUN` / `LLM_CALLS_PER_RUN`; `AGENTS.md` still documents
+the old defaults and must be updated with the same numbers.
 
 ## Latest changes — 2026-12-07
+
+### Destination research replaces cost research (P2e A2)
+
+**Why.** Costs existed only for the 3 shortlisted destinations, so the 35% budget weight never
+reached the initial ranking, and interests were matched against four curated tags instead of
+what the destination actually offers. The owner has 1,000 free Tavily searches per month and
+asked for the research to be kept in the database so it is never paid twice.
+
+**What changed:**
+
+- **One pipeline** (`services/destination_research.py`): per destination, two Tavily searches
+  (activities/events/food, then food/local costs) and a single strict DeepSeek extraction that
+  returns the daily and nightly ranges, `daily_basis`/`daily_detail`, a fit score 0–100 with a
+  rationale for each *requested* free-text interest, and up to five sourced highlights
+  (activity/event/food) with event dates. Source indexes are validated against the snippets;
+  prices without a supporting snippet, highlights without a valid source and events outside the
+  travel window are dropped. Text fields are clamped rather than rejecting a whole extraction.
+- **Persistence**: the report is stored in `destination_reports` and attached to the candidate
+  (`Candidate.report`), so the API response already carries the evidence for the ranking and the
+  popup. Complete reports are reused for `COST_RESEARCH_TTL_DAYS` (90), partial ones for 30; a
+  report with nothing usable is never stored, so the next search retries.
+- **Coverage**: research runs after climate and before scoring, on every candidate the budget
+  covers, not just the top 3. Candidates beyond the budget get an explicit per-candidate warning
+  and a meta warning instead of disappearing.
+- **Budgets**: `TAVILY_MONTHLY_CAP` is read from the existing usage counter and the per-run cap
+  becomes `TAVILY_SEARCHES_PER_RUN` (80, i.e. up to 40 destinations) plus `LLM_CALLS_PER_RUN`
+  (40). The three old settings (`MAX_TAVILY_CALLS`, `MAX_COST_RESEARCH_DESTINATIONS`,
+  `COST_RESEARCH_MAX_SEARCHES`) and the retry cascade are removed: a partial report expires in
+  30 days and is refreshed then. `meta.tavily_calls` / `llm_calls` / `llm_tokens` now count the
+  research phase plus the shortlist.
+- **Shortlist costs are free**: `enrich_shortlist` receives the same researcher, whose
+  `estimate()` only reads the stored report (never Tavily or the LLM), so the shortlist no longer
+  re-researches. The fixture researcher keeps the full scope demoable without keys.
+- **Legacy**: `destination_costs` is no longer written. The table and its rows are left in place
+  (no destructive migration); `services/cost_research.py` now only holds `CostResearchResult`,
+  the fixture researcher and the fixture narrative.
+
+**Tests.** 113 backend tests pass, 1 sandbox-blocked `tmp_path` error. New coverage in
+`tests/test_cost_research.py`: reuse without Tavily, stale refresh, partial report reused for 30
+days then refreshed, invalid extraction not cached, unsourced prices ignored, interest fit mapped
+only to requested interests with evidence, events outside the window dropped, highlights without
+a valid source dropped, non-EUR conversion, long-text clamping, search failure warning, budget
+skips, and the monthly cap limiting the research budget to 10 destinations at 20 searches left.
+`tests/test_live_search.py` adds the orchestration cases (research before scoring, meta counts,
+skipped candidates).
+
+**Known limits of A2.** The researched interest fit and highlights are stored and attached but
+not scored yet (A3) and not rendered yet (A4). The ranking therefore still uses climate,
+curated interests and logistics. A cold search is slower and spends the Tavily budget before the
+user sees results (20–40 s at concurrency 4). `AGENTS.md` still lists the old Tavily caps.
 
 ### Alembic baseline and the destination_reports table (P2e A1)
 
@@ -586,7 +637,8 @@ six months (through May 2027)"; Feb 2027 → 10 candidates, 3 shortlisted, 0 new
   `serpapi_hotels.py`, `openmeteo.py`, `fixtures.py`, `cache.py`, `http.py`.
 - `backend/app/services/` — `discovery.py` (orchestration, hard filters),
   `far_window.py` (fallback), `climate.py`, `costs.py`, `scoring.py`, `usage.py`,
-  `destination_reports.py` (persisted per-destination research).
+  `destination_reports.py` (report persistence), `destination_research.py` (Tavily + DeepSeek
+  research pipeline), `cost_research.py` (cost view types + fixture researcher).
 - `backend/app/db.py` — SQLite cache (`cache_entries`, WAL, `create_all`).
 - `backend/migrations/` — Alembic environment and revisions (schema history).
 - `frontend/` — Next.js 16 UI: `components/discovery-panel.tsx` (form, results, warnings),
@@ -721,17 +773,17 @@ last successful build/smoke evidence is from P2.
 - **Fares**: indicative, not quotes. Explore prices are sample itineraries; Google Flights
   prices are party totals converted per person. Taxes, fees, bags and availability remain
   unverified.
-- **Costs**: daily spending is researched only for the 3 shortlisted destinations in the `full`
-  scope; other scopes and candidates stay `partial`/`unknown`, and the budget weight still does
-  not affect the initial ranking (P2e).
+- **Costs**: researched for every candidate the per-run budget covers (not only the
+  shortlist), but the ranking still does not score budget — that wiring is A3. Daily spending is
+  researched only in the `full` scope's cost estimate; other scopes keep it out of the verdict.
 - **Lodging**: one unit for the whole party, cheapest property (often a hostel or guest house)
   up to the median of the matching set; taxes/fees may be excluded. Only fetched when the
   request asks (`include_hotels`, UI toggle, off by default); otherwise shortlisted costs are
   flight-only and totals stay `unknown`.
 - **Climate**: historical monthly average with a comfort heuristic (ideal daily high 24 °C);
   explicit climate preferences are blended for the listed tokens only.
-- **Interests**: scored only for the 17 curated airport profiles and only by exact tag overlap;
-  free-text interests and evidence-based fit are P2e.
+- **Interests**: the score still uses the 17 curated airport profiles and exact tag overlap; the
+  researched per-interest fit is stored on the candidate but not scored yet (A3).
 - **Map**: MapLibre demo tiles (Natural Earth) for development; a licensed basemap is a P4
   decision.
 - **Persistence**: `create_all` on startup plus Alembic history in `backend/migrations`
@@ -739,6 +791,8 @@ last successful build/smoke evidence is from P2.
   `checkfirst`, so `alembic upgrade head` is safe on an existing local database.
 - **Usage counter**: file-backed `data/usage/serpapi.json`, separate from the SQLite cache;
   conservative (counts every HTTP call).
+- **Legacy table**: `destination_costs` is no longer written (reports supersede it) but its rows
+  were left in place; dropping it needs a backup and a destructive migration.
 - **Not implemented**: destination detail pages (popup only), full climate charts,
   per-destination research for every candidate, deep research, contextual chat, PostgreSQL,
   P5 watchlist/alerts.
@@ -768,8 +822,9 @@ last successful build/smoke evidence is from P2.
 
 1. **P2d**: Alembic baseline for every table, plus fixtures for events outside the travel
    window, invalid citation indexes, prompt injection and stale reports.
-2. **P2e**: settings and Tavily caps → research pipeline + `destination_reports` → budget/
-   interests scoring → enriched popup → tests, in that order.
+2. **P2e**: A1–A2 done (schema + research pipeline + Tavily budget); next A3 (budget and interest
+   components in the initial ranking, weight sliders) and A4 (sourced highlights in the popup),
+   then A5 (dirty-evidence tests + docs).
 3. **Coverage**: extend the curated fallback list beyond the 46 fixture/global airports (or
    allow a second sample date); evaluate Amadeus if a commercial agreement is acceptable.
    Flight-provider alternatives are compared in `docs/FLIGHT_PROVIDER_OPTIONS.md`.

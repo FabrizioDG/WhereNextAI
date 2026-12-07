@@ -27,12 +27,15 @@ from app.services.climate import (
     enrich_climate,
     enrich_monthly_climate,
 )
-from app.services.cost_research import (
-    DestinationCostStore,
-    FixtureCostResearcher,
-    LiveCostResearcher,
-)
+from app.services.cost_research import FixtureCostResearcher
 from app.services.costs import SHORTLIST_SIZE, enrich_shortlist
+from app.services.destination_reports import DestinationReportStore
+from app.services.destination_research import (
+    SEARCHES_PER_DESTINATION,
+    LiveDestinationResearcher,
+    ResearchTotals,
+    research_candidates,
+)
 from app.services.far_window import discover_with_flights
 from app.services.scoring import score_candidates
 from app.services.usage import SerpApiUsage, get_usage_service
@@ -164,11 +167,11 @@ async def run_search(
     climate=None,
     flights=None,
     hotels=None,
-    cost_researcher=None,
+    researcher=None,
 ) -> SearchResponse:
     if settings.data_mode == "live":
         return await _live_search(
-            request, settings, discovery, climate, flights, hotels, cost_researcher
+            request, settings, discovery, climate, flights, hotels, researcher
         )
 
     provider = FixtureDiscoveryProvider()
@@ -187,7 +190,7 @@ async def run_search(
             size=SHORTLIST_SIZE,
             confirm_flights=False,
             include_hotels=False,
-            cost_researcher=cost_researcher or FixtureCostResearcher(),
+            cost_researcher=researcher or FixtureCostResearcher(),
         )
         warnings.extend(
             warning for warning in outcome.warnings if not warning.startswith("Shortlist:")
@@ -254,7 +257,7 @@ async def _live_search(
     climate,
     flights,
     hotels,
-    cost_researcher,
+    researcher,
 ) -> SearchResponse:
     injected = discovery is not None and climate is not None
     usage: SerpApiUsage | None = None
@@ -268,7 +271,7 @@ async def _live_search(
             climate,
             flights,
             hotels,
-            cost_researcher,
+            researcher,
             usage=None,
             monthly_remaining=None,
         )
@@ -302,8 +305,8 @@ async def _live_search(
             if settings.hotel_estimates_enabled
             else None
         )
-        if cost_researcher is None and settings.cost_research_enabled:
-            cost_researcher = _build_cost_researcher(settings, client=client, cache=cache)
+        if researcher is None and settings.cost_research_enabled:
+            researcher = _build_researcher(settings, client=client, cache=cache)
         return await _execute_live(
             request,
             settings,
@@ -311,36 +314,39 @@ async def _live_search(
             climate_provider,
             flights_provider,
             hotels_provider,
-            cost_researcher,
+            researcher,
             usage=usage,
             monthly_remaining=monthly_remaining,
         )
 
 
-def _build_cost_researcher(settings: Settings, *, client, cache):
-    """Cost research is optional: without both keys the budget stays honest and unknown."""
+def _build_researcher(settings: Settings, *, client, cache):
+    """Destination research is optional: without both keys the estimates stay honest."""
     if settings.tavily_api_key is None or settings.deepseek_api_key is None:
         return None
-    max_destinations = max(1, settings.max_cost_research_destinations)
-    max_searches = max(1, settings.cost_research_max_searches)
-    return LiveCostResearcher(
-        settings,
+    usage = get_usage_service().tavily
+    max_searches = max(
+        0,
+        min(settings.tavily_searches_per_run, usage.remaining(settings.tavily_monthly_cap)),
+    )
+    max_destinations = max_searches // SEARCHES_PER_DESTINATION
+    return LiveDestinationResearcher(
+        ttl_days=settings.cost_research_ttl_days,
+        max_destinations=max_destinations,
         tavily=TavilySearch(
             settings.tavily_api_key.get_secret_value(),
             client=client,
-            max_calls=min(settings.max_tavily_calls, max_destinations * max_searches),
+            max_calls=max_searches,
         ),
         llm=DeepSeekJSON(
             settings.deepseek_api_key.get_secret_value(),
             base_url=settings.deepseek_base_url,
             model=settings.deepseek_model,
             client=client,
-            max_calls=min(
-                settings.max_llm_calls_per_research, max_destinations * max_searches
-            ),
+            max_calls=min(settings.llm_calls_per_run, max_destinations),
         ),
         fx=FrankfurterRates(client=client, cache=cache),
-        store=DestinationCostStore(),
+        store=DestinationReportStore(),
     )
 
 
@@ -359,7 +365,7 @@ async def _execute_live(
     climate,
     flights,
     hotels,
-    cost_researcher,
+    researcher,
     *,
     usage: SerpApiUsage | None,
     monthly_remaining: int | None,
@@ -436,6 +442,11 @@ async def _execute_live(
         if candidates
         else ClimateEnrichment()
     )
+    # Research runs before scoring and covers every candidate the run budget allows, so the
+    # budget and interest components are comparable instead of existing only for the shortlist.
+    research_totals = ResearchTotals()
+    if candidates and researcher is not None and hasattr(researcher, "research"):
+        research_totals = await research_candidates(candidates, request, researcher)
     score_candidates(candidates, request)
     for candidate in candidates:
         candidate.budget_verdict = "unknown"
@@ -449,6 +460,12 @@ async def _execute_live(
                 )
 
     warnings = [*result.warnings, *climate_result.warnings]
+    if research_totals.skipped:
+        warnings.append(
+            f"Destination research covered {len(candidates) - research_totals.skipped} of "
+            f"{len(candidates)} candidates; the rest are ranked without researched costs or "
+            "interests."
+        )
     calls_by_provider: dict[str, int] = {}
     if curated_flights:
         calls_by_provider[flights.name] = fallback_calls
@@ -459,16 +476,16 @@ async def _execute_live(
 
     shortlist_flight_calls = 0
     hotels_calls = 0
-    tavily_calls = 0
-    llm_calls = 0
-    llm_tokens = 0
+    tavily_calls = research_totals.tavily_calls
+    llm_calls = research_totals.llm_calls
+    llm_tokens = research_totals.llm_tokens
     needs_cost_research = request.budget_scope == "full" or (
         request.budget_scope == "flights_and_lodging"
         and not (request.include_hotels and hotels is not None)
     )
-    if needs_cost_research and cost_researcher is None:
+    if needs_cost_research and researcher is None:
         warnings.append(
-            "Cost research is unavailable (TAVILY_API_KEY/DEEPSEEK_API_KEY or "
+            "Destination research is unavailable (TAVILY_API_KEY/DEEPSEEK_API_KEY or "
             "COST_RESEARCH_ENABLED): full-trip and lodging estimates stay unknown."
         )
     if flights is not None and candidates:
@@ -497,13 +514,13 @@ async def _execute_live(
                 size=shortlist_size,
                 confirm_flights=not curated_flights,
                 include_hotels=request.include_hotels,
-                cost_researcher=cost_researcher if needs_cost_research else None,
+                cost_researcher=researcher if needs_cost_research else None,
             )
             shortlist_flight_calls = getattr(flights, "calls", 0) - flights_before
             hotels_calls = getattr(hotels, "calls", 0) - hotels_before
-            tavily_calls = outcome.tavily_calls
-            llm_calls = outcome.llm_calls
-            llm_tokens = outcome.llm_tokens
+            tavily_calls += outcome.tavily_calls
+            llm_calls += outcome.llm_calls
+            llm_tokens += outcome.llm_tokens
             warnings.extend(outcome.warnings)
             calls_by_provider[flights.name] = (
                 calls_by_provider.get(flights.name, 0) + shortlist_flight_calls
@@ -556,7 +573,7 @@ async def _execute_live(
             "full trip: confirmed flight + one lodging unit + researched daily spending. "
             "Ranges are estimates, not quotes."
         )
-    elif needs_cost_research and cost_researcher is not None:
+    elif needs_cost_research and researcher is not None:
         warnings.append(
             f"Budget of €{request.budget_per_person_eur:g} per person applies to flight + "
             "research-estimated lodging; daily spending is excluded."

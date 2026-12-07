@@ -13,12 +13,17 @@ from app.models.schemas import (
     Candidate,
     ClimateSummary,
     Destination,
+    DestinationReport,
     FlightOffer,
+    InterestFit,
     LodgingSample,
+    ReportHighlight,
     SearchRequest,
 )
 from app.providers.base import ProviderResult
 from app.providers.serpapi_hotels import LodgingQuote
+from app.services.cost_research import CostResearchResult
+from app.services.destination_research import ResearchOutcome
 from app.services.discovery import LiveProvidersUnavailable, run_search
 from app.services.usage import SerpApiUsage
 
@@ -446,3 +451,111 @@ def test_live_search_without_injected_providers_shares_usage_counter(monkeypatch
         assert service.serpapi.count() == 1
     finally:
         shutil.rmtree(usage_dir, ignore_errors=True)
+
+
+class FakeResearcher:
+    """Stands in for the Tavily/LLM pipeline so the orchestration can be asserted."""
+
+    def __init__(self, max_destinations: int = 10) -> None:
+        self.max_destinations = max_destinations
+        self.researched = 0
+
+    async def research(
+        self, destination, *, travel_year, month, interests, window_start, window_end
+    ) -> ResearchOutcome:
+        self.researched += 1
+        report = DestinationReport(
+            stable_id=destination.stable_id,
+            travel_year=travel_year,
+            month=month,
+            version=1,
+            fetched_at=datetime.now(UTC),
+            daily_spending_min=30,
+            daily_spending_max=50,
+            lodging_nightly_min=80,
+            lodging_nightly_max=120,
+            interest_fit=[
+                InterestFit(interest="food", score=80, rationale="Markets mentioned.")
+            ],
+            highlights=[
+                ReportHighlight(
+                    kind="activity",
+                    title="Alfama walk",
+                    source_url="https://example.com/alfama",
+                )
+            ],
+        )
+        return ResearchOutcome(report=report, tavily_calls=2, llm_calls=1, llm_tokens=120)
+
+    async def estimate(self, destination, month, travel_year) -> CostResearchResult:
+        return CostResearchResult(
+            daily_min_eur=30,
+            daily_max_eur=50,
+            lodging_nightly_min_eur=80,
+            lodging_nightly_max_eur=120,
+            fetched_at=datetime.now(UTC),
+        )
+
+
+class FakeMultiDiscovery:
+    name = "fake_discovery"
+    calls = 1
+
+    def __init__(self, candidates: list[Candidate]) -> None:
+        self.candidates = candidates
+
+    async def search(self, request: SearchRequest) -> ProviderResult:
+        return ProviderResult(candidates=self.candidates, provider_calls=1)
+
+
+def test_live_search_researches_candidates_before_scoring():
+    researcher = FakeResearcher()
+
+    response = asyncio.run(
+        run_search(
+            build_request(),
+            live_settings(),
+            discovery=FakeDiscovery(build_candidate()),
+            climate=FakeClimate(),
+            researcher=researcher,
+        )
+    )
+
+    assert researcher.researched == 1
+    assert response.meta.tavily_calls == 2
+    assert response.meta.llm_calls == 1
+    assert response.meta.llm_tokens == 120
+    candidate = response.candidates[0]
+    assert candidate.report is not None
+    assert candidate.report.interest_fit[0].interest == "food"
+    assert candidate.report.highlights[0].title == "Alfama walk"
+
+
+def test_research_budget_skips_candidates_and_says_so():
+    second = build_candidate()
+    second.destination = Destination(
+        stable_id="porto-opo",
+        name="Porto",
+        country="Portugal",
+        airport="OPO",
+        lat=41.24,
+        lon=-8.68,
+    )
+    researcher = FakeResearcher(max_destinations=1)
+
+    response = asyncio.run(
+        run_search(
+            build_request(),
+            live_settings(),
+            discovery=FakeMultiDiscovery([build_candidate(), second]),
+            climate=FakeClimate(),
+            researcher=researcher,
+        )
+    )
+
+    assert researcher.researched == 1
+    assert response.meta.tavily_calls == 2
+    skipped = [candidate for candidate in response.candidates if candidate.report is None]
+    assert len(skipped) == 1
+    assert any("skipped" in warning for warning in skipped[0].warnings)
+    assert any("Destination research covered" in warning for warning in response.meta.warnings)

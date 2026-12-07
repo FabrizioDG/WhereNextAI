@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app.db import get_session_factory
-from app.models.orm import DestinationReport
+from app.models.orm import DestinationReportRow
 
 # Bump when the research prompt or the stored payload shape changes, so old rows are ignored.
 REPORT_PROMPT_VERSION = 1
@@ -36,10 +36,10 @@ class DestinationReportStore:
         cutoff = int(time.time()) - max(0, max_age_days) * 86_400
         with self._sessions() as session:
             row = session.scalar(
-                select(DestinationReport).where(
-                    DestinationReport.stable_id == stable_id,
-                    DestinationReport.travel_year == travel_year,
-                    DestinationReport.month == month,
+                select(DestinationReportRow).where(
+                    DestinationReportRow.stable_id == stable_id,
+                    DestinationReportRow.travel_year == travel_year,
+                    DestinationReportRow.month == month,
                 )
             )
             if row is None or row.version != version or row.fetched_at < cutoff:
@@ -62,16 +62,16 @@ class DestinationReportStore:
         now = int(time.time())
         with self._sessions() as session:
             row = session.scalar(
-                select(DestinationReport).where(
-                    DestinationReport.stable_id == stable_id,
-                    DestinationReport.travel_year == travel_year,
-                    DestinationReport.month == month,
+                select(DestinationReportRow).where(
+                    DestinationReportRow.stable_id == stable_id,
+                    DestinationReportRow.travel_year == travel_year,
+                    DestinationReportRow.month == month,
                 )
             )
             encoded = json.dumps(payload, default=str)
             if row is None:
                 session.add(
-                    DestinationReport(
+                    DestinationReportRow(
                         stable_id=stable_id,
                         travel_year=travel_year,
                         month=month,

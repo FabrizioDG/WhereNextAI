@@ -70,7 +70,7 @@ class DestinationCost(Base):
     fetched_at: Mapped[int] = mapped_column(Integer, index=True)
 
 
-class DestinationReport(Base):
+class DestinationReportRow(Base):
     """Per-destination research (activities, events, interest fit), reused across searches.
 
     Keyed by travel year as well as month because events and seasonality are date-bound: an

@@ -37,14 +37,11 @@ class Settings(BaseSettings):
     tavily_api_key: SecretStr | None = None
     geoapify_api_key: SecretStr | None = None
 
-    # Cost-of-living research for the "full" budget scope: one Tavily search plus one
-    # DeepSeek extraction per shortlisted destination, kept in SQLite and reused.
+    # Destination research (activities, events, interest fit and trip costs) for every
+    # candidate that passes the hard filters: two Tavily searches plus one DeepSeek
+    # extraction per destination, kept in SQLite and reused.
     cost_research_enabled: bool = True
-    cost_research_ttl_days: int = 90
-    max_cost_research_destinations: int = 3
-    # Alternative queries tried per destination when the previous attempt yielded no usable
-    # daily/lodging range. Each extra attempt costs one Tavily search and one extraction.
-    cost_research_max_searches: int = 2
+    cost_research_ttl_days: int = 90  # also the TTL of a stored destination report
 
     # Self-imposed usage ceilings shown in the header strip. They are engineering budgets,
     # not provider-published limits (Tavily free tier is 1,000 credits/month).
@@ -73,9 +70,11 @@ class Settings(BaseSettings):
     # Far-window searches have no Explore discovery; each candidate costs a Flights lookup,
     # so the run budget is higher. 10 lookups + 3 hotel estimates stays inside this cap.
     max_far_window_requests: int = 14
-    max_tavily_calls: int = 12
-    max_deep_research_destinations: int = 3
-    max_llm_calls_per_research: int = 5
+    # Research breaker, not a product limit: 30 candidates × 2 searches = 60 per cold search.
+    # The monthly Tavily cap (above) is the real budget.
+    tavily_searches_per_run: int = 80
+    # One extraction per researched destination; a cold run needs ~30.
+    llm_calls_per_run: int = 40
 
 
 @lru_cache

@@ -13,12 +13,10 @@ user's own keys, while the UI always separates measured data, estimates and unkn
 **Status (2026-12-07): P0–P2, P2b (full-trip researched costs + climate preferences/series) and
 P2c (accounts, admin, search history) are implemented and verified live. P2d was cut down the
 same day to the Alembic baseline plus the evaluation fixtures: the Alembic baseline (revisions
-0001/0002) and its tests are implemented, the fixtures are still pending. The destination detail
-page becomes the enriched card popup, and multi-room occupancy plus the country-level cost prior
-are dropped. P2e is in progress: A1 (schema) is done; next is A2, the research pipeline
-(per-destination Tavily research persisted in SQLite, LLM mapping of free-text interests onto
-that evidence). Budget in the initial ranking and the sourced popup follow in A3/A4. Deep
-research/chat remain P3.**
+0001/0002) and its tests are implemented, the fixtures are still pending. P2e is in progress:
+A1 (schema) and A2 (research pipeline, Tavily budget) are done, so every hard-filtered candidate
+now carries a stored report with costs, per-interest evidence and sourced highlights. Next is A3
+(budget and interests in the initial ranking), then A4 (popup). Deep research/chat remain P3.**
 
 ## Milestones
 
@@ -242,12 +240,16 @@ Kept, because P2e depends on them:
    unsourced prices, invalid citation indexes, prompt injection, stale reports), because P2e
    moves a large part of the ranking onto web evidence.
 
-## P2e scope (proposed 2026-12-07, not implemented)
+## P2e scope (proposed 2026-12-07, in progress)
 
-**Status 2026-12-07: A1 done.** Alembic baseline (revisions 0001 and 0002, idempotent so
-`upgrade head` is safe on databases created by `create_all`), the `destination_reports` model and
-`DestinationReportStore` (`REPORT_PROMPT_VERSION=1`, keyed by destination + travel year + month,
-90-day TTL). Next: A2, the research pipeline and the Tavily budget wiring.
+**Status 2026-12-07: A1 and A2 done.** A1: Alembic baseline (revisions 0001 and 0002, idempotent
+so `upgrade head` is safe on databases created by `create_all`), the `destination_reports` model
+and `DestinationReportStore`. A2: `services/destination_research.py` replaces the old cost
+researcher — two Tavily searches plus one strict DeepSeek extraction per destination, EUR
+conversion, citation validation, a persisted report per destination + travel year + month, the
+per-run and monthly Tavily budgets, and the research phase running before scoring for every
+candidate the budget covers. Next: A3 (budget and interest components in the initial ranking),
+then A4 (popup).
 
 **Why.** The 35% budget weight never applied to the initial ranking (costs existed only for the
 3 shortlisted destinations), and interests were matched against four curated tags per airport
@@ -273,13 +275,13 @@ searches per month and asked for the research to be stored so it is never paid t
    Tavily or LLM call. Events carry their own date and are dropped when they fall outside the
    travel window.
 4. **Budgets, not a free-for-all.** `TAVILY_MONTHLY_CAP=1000` on the existing
-   `data/usage/tavily.json` counter, plus `TAVILY_SEARCHES_PER_RUN` (default 80) as a
-   loop-breaker. This replaces `MAX_TAVILY_CALLS=12`, `MAX_COST_RESEARCH_DESTINATIONS=3` and
-   `COST_RESEARCH_MAX_SEARCHES=2`. Arithmetic to expect: 30 candidates × 2 searches = 60
-   searches per cold search, i.e. about 16 cold searches per month; repeats cost nothing.
-   DeepSeek: ~30 extractions per cold search at roughly 4–6k input tokens each, counted in
-   `llm_tokens`. Tavily search/extract credit costs are re-verified against the public plan
-   before the defaults are fixed.
+   `data/usage/tavily.json` counter, plus `TAVILY_SEARCHES_PER_RUN` (default 80) and
+   `LLM_CALLS_PER_RUN` (default 40) as loop breakers. This replaces `MAX_TAVILY_CALLS=12`,
+   `MAX_COST_RESEARCH_DESTINATIONS=3` and `COST_RESEARCH_MAX_SEARCHES=2`. Arithmetic to expect:
+   30 candidates × 2 searches = 60 searches per cold search, i.e. about 16 cold searches per
+   month; repeats cost nothing. DeepSeek: ~30 extractions per cold search at roughly 4–6k input
+   tokens each, counted in `llm_tokens`. Tavily search/extract credit costs are re-verified
+   against the public plan before the defaults are fixed.
 5. **Scoring.** `budget` becomes deterministic from the total range: `within` when
    `total_max <= budget`, `over` when `total_min > budget`, linear interpolation between the
    two ends otherwise; null when a mandatory cost is unknown. `interests` uses the researched

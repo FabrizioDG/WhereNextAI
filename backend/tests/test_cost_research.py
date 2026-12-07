@@ -1,24 +1,32 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
+import httpx
 from sqlalchemy import select
 
 from app.config import Settings
 from app.db import get_session_factory
-from app.models.orm import DestinationCost
+from app.models.orm import DestinationReportRow
 from app.models.schemas import Candidate, Destination, FlightOffer, SearchRequest
+from app.providers.cache import TTLCache
+from app.providers.http import ProviderError
 from app.providers.tavily import TavilyResult
-from app.services.cost_research import (
-    COST_PROMPT_VERSION,
-    CostResearchResult,
-    DestinationCostStore,
-    LiveCostResearcher,
-)
+from app.services.cost_research import CostResearchResult
 from app.services.costs import enrich_shortlist
+from app.services.destination_reports import REPORT_PROMPT_VERSION, DestinationReportStore
+from app.services.destination_research import (
+    LiveDestinationResearcher,
+    research_candidates,
+)
+
+WINDOW_START = date(2027, 8, 10)
+WINDOW_END = date(2027, 8, 28)
 
 
 def build_destination(stable_id: str) -> Destination:
@@ -116,7 +124,7 @@ class FakeResearch:
         self.result = result
         self.calls = 0
 
-    async def estimate(self, destination, month) -> CostResearchResult:
+    async def estimate(self, destination, month, travel_year=None) -> CostResearchResult:
         self.calls += 1
         return self.result
 
@@ -131,6 +139,14 @@ class FakeTavily:
         self.calls += 1
         self.queries.append(query)
         return self.results
+
+
+class FailingTavily:
+    calls = 0
+
+    async def search(self, query: str, *, max_results: int = 6):
+        self.calls += 1
+        raise ProviderError("Tavily is down")
 
 
 class FakeLLM:
@@ -179,232 +195,363 @@ def extracted(currency: str = "EUR", daily=(54, 108), lodging=(108, 216)) -> dic
         "lodging_nightly": {"min": lodging[0], "max": lodging[1], "currency": currency},
         "daily_basis": "meals, local transport, attractions",
         "daily_detail": "Low end: street food. High end: mid-range restaurants and museums.",
+        "interest_fit": [
+            {
+                "interest": "food",
+                "score": 80,
+                "rationale": "Snippets mention cheap meals and markets.",
+                "source_indexes": [1],
+            }
+        ],
+        "highlights": [
+            {
+                "kind": "activity",
+                "title": "Alfama walk",
+                "summary": "Hillside walking tour.",
+                "date": None,
+                "source_indexes": [1],
+            }
+        ],
         "confidence": "medium",
         "source_indexes": [1],
         "notes": "snippet 1",
     }
 
 
-def test_research_is_persisted_and_reused_without_tavily():
-    stable_id = f"test-cache-{os.urandom(4).hex()}"
-    store = DestinationCostStore(get_session_factory())
-    tavily = FakeTavily(snippets())
-    llm = FakeLLM(extracted())
-    fx = FakeFX(1.08)
-    researcher = LiveCostResearcher(
-        Settings(data_mode="fixture", cost_research_ttl_days=90),
-        tavily=tavily,
-        llm=llm,
-        fx=fx,
-        store=store,
+def build_researcher(
+    *,
+    tavily=None,
+    llm=None,
+    fx=None,
+    store=None,
+    ttl_days: int = 90,
+    max_destinations: int = 5,
+) -> LiveDestinationResearcher:
+    return LiveDestinationResearcher(
+        ttl_days=ttl_days,
+        max_destinations=max_destinations,
+        tavily=tavily or FakeTavily(snippets()),
+        llm=llm or FakeLLM(extracted()),
+        fx=fx or FakeFX(1.0),
+        store=store or DestinationReportStore(get_session_factory()),
     )
 
-    first = asyncio.run(researcher.estimate(build_destination(stable_id), 12))
-    second = asyncio.run(researcher.estimate(build_destination(stable_id), 12))
 
-    assert first.daily_min_eur == 50
-    assert first.daily_max_eur == 100
-    assert first.lodging_nightly_min_eur == 100
-    assert first.lodging_nightly_max_eur == 200
-    assert first.tavily_calls == 1 and first.llm_calls == 1
+def run_research(
+    researcher: LiveDestinationResearcher,
+    stable_id: str,
+    *,
+    interests: tuple[str, ...] = ("food",),
+    month: int = 8,
+    year: int = 2027,
+):
+    return asyncio.run(
+        researcher.research(
+            build_destination(stable_id),
+            travel_year=year,
+            month=month,
+            interests=list(interests),
+            window_start=WINDOW_START,
+            window_end=WINDOW_END,
+        )
+    )
+
+
+def test_research_is_persisted_and_reused_without_tavily():
+    stable_id = f"test-cache-{os.urandom(4).hex()}"
+    store = DestinationReportStore(get_session_factory())
+    tavily = FakeTavily(snippets())
+    llm = FakeLLM(extracted())
+    researcher = build_researcher(tavily=tavily, llm=llm, store=store)
+
+    first = run_research(researcher, stable_id)
+
+    assert first.report is not None
+    assert (first.report.daily_spending_min, first.report.daily_spending_max) == (54, 108)
+    assert first.report.lodging_nightly_min == 108
+    assert first.tavily_calls == 2 and first.llm_calls == 1
+    assert first.cached is False
+
+    second = run_research(researcher, stable_id)
+
     assert second.cached is True
-    assert second.daily_min_eur == 50
-    assert tavily.calls == 1 and llm.calls == 1
+    assert second.report == first.report
+    assert tavily.calls == 2 and llm.calls == 1
 
     with get_session_factory()() as session:
         row = session.scalar(
-            select(DestinationCost).where(DestinationCost.stable_id == stable_id)
+            select(DestinationReportRow).where(DestinationReportRow.stable_id == stable_id)
         )
         assert row is not None
-        assert row.version == COST_PROMPT_VERSION
-        assert "daily_min_eur" in row.payload_json
+        assert row.version == REPORT_PROMPT_VERSION
+        assert row.travel_year == 2027 and row.month == 8
+        assert "interest_fit" in row.payload_json
 
 
 def test_stale_research_is_refreshed():
     stable_id = f"test-stale-{os.urandom(4).hex()}"
-    store = DestinationCostStore(get_session_factory())
     tavily = FakeTavily(snippets())
-    researcher = LiveCostResearcher(
-        Settings(data_mode="fixture", cost_research_ttl_days=30),
-        tavily=tavily,
-        llm=FakeLLM(extracted(currency="EUR")),
-        fx=FakeFX(1.0),
-        store=store,
-    )
-    asyncio.run(researcher.estimate(build_destination(stable_id), 12))
+    researcher = build_researcher(tavily=tavily, ttl_days=30)
+    run_research(researcher, stable_id)
 
     with get_session_factory()() as session:
         row = session.scalar(
-            select(DestinationCost).where(DestinationCost.stable_id == stable_id)
+            select(DestinationReportRow).where(DestinationReportRow.stable_id == stable_id)
         )
         assert row is not None
         row.fetched_at = int(time.time()) - 60 * 86_400
         session.commit()
 
-    refreshed = asyncio.run(researcher.estimate(build_destination(stable_id), 12))
+    refreshed = run_research(researcher, stable_id)
 
     assert refreshed.cached is False
+    assert tavily.calls == 4
+
+
+def test_partial_report_is_reused_for_thirty_days_then_refreshed():
+    stable_id = f"test-partial-{os.urandom(4).hex()}"
+    tavily = FakeTavily(snippets())
+    researcher = build_researcher(
+        tavily=tavily,
+        llm=FakeLLM(extracted() | {"lodging_nightly": None}),
+    )
+
+    first = run_research(researcher, stable_id)
+    assert first.report is not None and first.report.partial is True
+    assert "lodging" in (first.warning or "")
+
+    assert run_research(researcher, stable_id).cached is True
     assert tavily.calls == 2
 
+    with get_session_factory()() as session:
+        row = session.scalar(
+            select(DestinationReportRow).where(DestinationReportRow.stable_id == stable_id)
+        )
+        assert row is not None
+        stale = datetime.now(UTC) - timedelta(days=31)
+        row.fetched_at = int(stale.timestamp())
+        payload = json.loads(row.payload_json)
+        payload["fetched_at"] = stale.isoformat()
+        row.payload_json = json.dumps(payload)
+        session.commit()
 
-def test_invalid_extraction_and_missing_sources_stay_unknown():
+    assert run_research(researcher, stable_id).cached is False
+    assert tavily.calls == 4
+
+
+def test_invalid_extraction_is_reported_and_not_cached():
     stable_id = f"test-invalid-{os.urandom(4).hex()}"
-    store = DestinationCostStore(get_session_factory())
-
-    broken = LiveCostResearcher(
-        Settings(data_mode="fixture"),
-        tavily=FakeTavily(snippets()),
-        llm=FakeLLM(
-            {
-                "daily": {"min": 100, "max": 50, "currency": "EUR"},
-                "source_indexes": [1],
-            }
-        ),
-        fx=FakeFX(1.0),
-        store=store,
-    )
-    result = asyncio.run(broken.estimate(build_destination(stable_id), 12))
-    assert result.daily_min_eur is None
-    assert result.warning is not None
-
-    unsourced = LiveCostResearcher(
-        Settings(data_mode="fixture"),
-        tavily=FakeTavily(snippets()),
-        llm=FakeLLM(extracted() | {"source_indexes": [9]}),
-        fx=FakeFX(1.0),
-        store=store,
-    )
-    result = asyncio.run(unsourced.estimate(build_destination(stable_id + "-b"), 12))
-    assert result.daily_min_eur is None
-    assert "without usable sources" in (result.warning or "")
-
-
-def test_research_without_usable_values_is_not_cached():
-    stable_id = f"test-unusable-{os.urandom(4).hex()}"
     tavily = FakeTavily(snippets())
-    researcher = LiveCostResearcher(
-        Settings(data_mode="fixture", cost_research_max_searches=1),
-        tavily=tavily,
+    llm = FakeLLM({"daily": {"min": 100, "max": 50, "currency": "EUR"}, "source_indexes": [1]})
+    researcher = build_researcher(tavily=tavily, llm=llm)
+
+    first = run_research(researcher, stable_id)
+    second = run_research(researcher, stable_id)
+
+    assert first.report is None
+    assert "could not be validated" in (first.warning or "")
+    # Nothing usable was stored, so the next search tries again instead of caching a failure.
+    assert second.report is None
+    assert llm.calls == 2
+
+    with get_session_factory()() as session:
+        row = session.scalar(
+            select(DestinationReportRow).where(DestinationReportRow.stable_id == stable_id)
+        )
+        assert row is None
+
+
+def test_prices_without_a_source_are_ignored():
+    stable_id = f"test-unsourced-{os.urandom(4).hex()}"
+    researcher = build_researcher(
         llm=FakeLLM(
-            {
-                "daily": {"min": 1, "max": 2, "currency": "EUR"},
-                "lodging_nightly": None,
-                "confidence": "low",
-                "source_indexes": [1],
-            }
-        ),
-        fx=FakeFX(1.0),
-        store=DestinationCostStore(get_session_factory()),
+            extracted()
+            | {"source_indexes": [], "interest_fit": [], "highlights": []}
+        )
     )
 
-    first = asyncio.run(researcher.estimate(build_destination(stable_id), 12))
-    second = asyncio.run(researcher.estimate(build_destination(stable_id), 12))
+    outcome = run_research(researcher, stable_id)
 
-    assert first.daily_min_eur is None
-    assert first.warning is not None
-    assert tavily.calls == 2
-    assert second.cached is False
+    assert outcome.report is None
+    assert "no usable evidence" in (outcome.warning or "")
 
 
-def test_a_second_query_runs_when_the_first_has_no_numbers():
-    stable_id = f"test-retry-{os.urandom(4).hex()}"
-    tavily = FakeTavily(snippets())
-    llm = FakeLLM(
-        [
-            {"daily": None, "lodging_nightly": None, "confidence": "low", "source_indexes": []},
-            extracted(),
+def test_interest_fit_covers_only_requested_interests_with_evidence():
+    stable_id = f"test-interests-{os.urandom(4).hex()}"
+    payload = extracted() | {
+        "interest_fit": [
+            {
+                "interest": "food",
+                "score": 80,
+                "rationale": "Markets and cheap meals.",
+                "source_indexes": [1],
+            },
+            {
+                "interest": "culture",
+                "score": 60,
+                "rationale": "Museums mentioned.",
+                "source_indexes": [1],
+            },
         ]
-    )
-    researcher = LiveCostResearcher(
-        Settings(data_mode="fixture", cost_research_max_searches=2),
-        tavily=tavily,
-        llm=llm,
-        fx=FakeFX(1.0),
-        store=DestinationCostStore(get_session_factory()),
-    )
+    }
+    researcher = build_researcher(llm=FakeLLM(payload))
 
-    result = asyncio.run(researcher.estimate(build_destination(stable_id), 12))
+    outcome = run_research(researcher, stable_id, interests=("food", "nightlife"))
 
-    assert result.daily_min_eur == 54
-    assert result.lodging_nightly_min_eur == 108
-    assert result.tavily_calls == 2 and result.llm_calls == 2
-    assert tavily.calls == 2 and llm.calls == 2
-    assert "trip budget" in tavily.queries[1]
+    assert outcome.report is not None
+    # nightlife has no evidence: it stays unknown instead of scoring zero.
+    assert [(fit.interest, fit.score) for fit in outcome.report.interest_fit] == [("food", 80)]
 
 
-def test_retry_targets_the_field_that_is_still_missing():
-    stable_id = f"test-targeted-{os.urandom(4).hex()}"
-    tavily = FakeTavily(snippets())
-    researcher = LiveCostResearcher(
-        Settings(data_mode="fixture", cost_research_max_searches=2),
-        tavily=tavily,
-        llm=FakeLLM([extracted() | {"lodging_nightly": None}, extracted()]),
-        fx=FakeFX(1.0),
-        store=DestinationCostStore(get_session_factory()),
-    )
+def test_events_outside_the_travel_window_are_dropped():
+    stable_id = f"test-window-{os.urandom(4).hex()}"
+    payload = extracted() | {
+        "highlights": [
+            {
+                "kind": "event",
+                "title": "Christmas market",
+                "summary": "December only.",
+                "date": "2027-12-01",
+                "source_indexes": [1],
+            },
+            {
+                "kind": "activity",
+                "title": "Alfama walk",
+                "summary": "All year.",
+                "date": None,
+                "source_indexes": [1],
+            },
+        ]
+    }
+    researcher = build_researcher(llm=FakeLLM(payload))
 
-    result = asyncio.run(researcher.estimate(build_destination(stable_id), 12))
+    outcome = run_research(researcher, stable_id)
 
-    assert result.daily_min_eur == 54
-    assert result.lodging_nightly_min_eur == 108
-    assert "average hotel room price per night" in tavily.queries[1]
+    assert outcome.report is not None
+    assert [item.title for item in outcome.report.highlights] == ["Alfama walk"]
 
 
-def test_search_attempts_are_capped_by_the_setting():
-    stable_id = f"test-capped-{os.urandom(4).hex()}"
-    tavily = FakeTavily(snippets())
-    researcher = LiveCostResearcher(
-        Settings(data_mode="fixture", cost_research_max_searches=2),
-        tavily=tavily,
-        llm=FakeLLM({"daily": None, "lodging_nightly": None, "source_indexes": []}),
-        fx=FakeFX(1.0),
-        store=DestinationCostStore(get_session_factory()),
-    )
+def test_highlights_without_a_valid_source_are_dropped():
+    stable_id = f"test-sources-{os.urandom(4).hex()}"
+    payload = extracted() | {
+        "highlights": [
+            {
+                "kind": "food",
+                "title": "Time Out Market",
+                "summary": "Food hall.",
+                "date": None,
+                "source_indexes": [9],
+            },
+            {
+                "kind": "activity",
+                "title": "Alfama walk",
+                "summary": "Hillside walking tour.",
+                "date": None,
+                "source_indexes": [1],
+            },
+        ]
+    }
+    researcher = build_researcher(llm=FakeLLM(payload))
 
-    result = asyncio.run(researcher.estimate(build_destination(stable_id), 12))
+    outcome = run_research(researcher, stable_id)
 
-    assert result.daily_min_eur is None
-    assert result.tavily_calls == 2
-    assert tavily.calls == 2
+    assert outcome.report is not None
+    assert [item.title for item in outcome.report.highlights] == ["Alfama walk"]
+    assert outcome.report.highlights[0].source_url == "https://example.com/lisbon-costs"
 
 
 def test_non_eur_prices_are_converted_by_ecb_rate():
     stable_id = f"test-fx-{os.urandom(4).hex()}"
-    researcher = LiveCostResearcher(
-        Settings(data_mode="fixture"),
-        tavily=FakeTavily(snippets()),
-        llm=FakeLLM(extracted(currency="USD", daily=(54, 108), lodging=(108, 216))),
-        fx=FakeFX(1.08),
-        store=DestinationCostStore(get_session_factory()),
+    researcher = build_researcher(
+        llm=FakeLLM(extracted(currency="INR", daily=(5400, 10800), lodging=(10800, 21600))),
+        fx=FakeFX(100.0),
     )
 
-    result = asyncio.run(researcher.estimate(build_destination(stable_id), 12))
+    outcome = run_research(researcher, stable_id)
 
-    assert (result.daily_min_eur, result.daily_max_eur) == (50, 100)
-    assert (result.lodging_nightly_min_eur, result.lodging_nightly_max_eur) == (100, 200)
+    assert outcome.report is not None
+    assert (outcome.report.daily_spending_min, outcome.report.daily_spending_max) == (54, 108)
+    assert outcome.report.lodging_nightly_min == 108
 
 
 def test_overlong_narrative_is_truncated_instead_of_discarding_prices():
     stable_id = f"test-long-{os.urandom(4).hex()}"
-    researcher = LiveCostResearcher(
-        Settings(data_mode="fixture"),
-        tavily=FakeTavily(snippets()),
+    researcher = build_researcher(
         llm=FakeLLM(
             extracted()
             | {"daily_basis": "x" * 250, "daily_detail": "y" * 2000, "notes": "z" * 900}
-        ),
-        fx=FakeFX(1.0),
-        store=DestinationCostStore(get_session_factory()),
+        )
     )
 
-    result = asyncio.run(researcher.estimate(build_destination(stable_id), 12))
+    outcome = run_research(researcher, stable_id)
 
-    # A cosmetic overflow must never cost the researched prices (the old behaviour warned and
-    # dropped the whole extraction).
-    assert (result.daily_min_eur, result.daily_max_eur) == (54, 108)
-    assert len(result.basis or "") == 200
-    assert len(result.detail or "") == 1200
-    assert result.warning is None
+    # A cosmetic overflow must never cost the researched prices.
+    assert outcome.report is not None
+    assert (outcome.report.daily_spending_min, outcome.report.daily_spending_max) == (54, 108)
+    assert len(outcome.report.daily_spending_basis or "") == 200
+    assert len(outcome.report.daily_spending_detail or "") == 1200
+    assert outcome.warning is None
+
+
+def test_tavily_failure_returns_a_warning_without_a_report():
+    stable_id = f"test-down-{os.urandom(4).hex()}"
+    tavily = FailingTavily()
+    researcher = build_researcher(tavily=tavily)
+
+    outcome = run_research(researcher, stable_id)
+
+    assert outcome.report is None
+    assert "search failed" in (outcome.warning or "")
+    assert outcome.tavily_calls == 0
+    assert tavily.calls == 2
+
+
+def test_research_candidates_marks_the_ones_the_budget_skips():
+    candidates = [build_candidate(), build_candidate()]
+    researcher = build_researcher(max_destinations=1)
+
+    totals = asyncio.run(research_candidates(candidates, build_request(), researcher))
+
+    assert totals.researched == 1
+    assert totals.skipped == 1
+    assert candidates[0].report is not None
+    assert candidates[1].report is None
+    assert "skipped" in candidates[1].warnings[0]
+
+
+def test_monthly_tavily_cap_limits_the_research_budget(monkeypatch):
+    from app.services import discovery as discovery_module
+    from app.services.usage import UsageService
+
+    directory = Path(__file__).parents[1] / "data" / f"usage-{os.urandom(4).hex()}"
+    try:
+        usage = UsageService(directory)
+        usage.tavily.record(980)  # 20 searches left of the 1,000 monthly cap
+        monkeypatch.setattr(discovery_module, "get_usage_service", lambda: usage)
+
+        settings = Settings(
+            data_mode="fixture",
+            tavily_api_key="key",
+            deepseek_api_key="key",
+            tavily_monthly_cap=1000,
+            tavily_searches_per_run=80,
+        )
+
+        async def build():
+            async with httpx.AsyncClient() as client:
+                return discovery_module._build_researcher(
+                    settings, client=client, cache=TTLCache(ttl_seconds=60)
+                )
+
+        researcher = asyncio.run(build())
+    finally:
+        import shutil
+
+        shutil.rmtree(directory, ignore_errors=True)
+
+    assert researcher is not None
+    # 20 remaining searches / 2 searches per destination.
+    assert researcher.max_destinations == 10
 
 
 def full_research() -> CostResearchResult:

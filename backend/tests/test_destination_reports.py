@@ -4,7 +4,7 @@ import os
 import time
 
 from app.db import get_session_factory
-from app.models.orm import DestinationReport
+from app.models.orm import DestinationReportRow
 from app.services.destination_reports import DestinationReportStore
 
 
@@ -48,7 +48,7 @@ def test_stale_report_is_not_served_but_a_longer_ttl_still_reads_it():
 
     with get_session_factory()() as session:
         row = (
-            session.query(DestinationReport)
+            session.query(DestinationReportRow)
             .filter_by(stable_id=stable_id)
             .one()
         )
