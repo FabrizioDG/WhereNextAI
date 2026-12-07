@@ -14,9 +14,9 @@ user's own keys, while the UI always separates measured data, estimates and unkn
 P2c (accounts, admin, search history) are implemented and verified live. P2d was cut down the
 same day to the Alembic baseline plus the evaluation fixtures: the Alembic baseline (revisions
 0001/0002) and its tests are implemented, the fixtures are still pending. P2e is in progress:
-A1 (schema), A2 (research pipeline, Tavily budget) and A3 (budget and researched interests in
-the initial ranking, provisional flag) are done. Next is A4 (sourced highlights in the popup).
-Deep research/chat remain P3.**
+A1 (schema), A2 (research pipeline, Tavily budget), A3 (budget and researched interests in the
+initial ranking, provisional flag) and A4 (sourced highlights in the popup) are done. Next is A5
+(dirty-evidence tests + docs). Deep research/chat remain P3.**
 
 ## Milestones
 
@@ -242,7 +242,7 @@ Kept, because P2e depends on them:
 
 ## P2e scope (proposed 2026-12-07, in progress)
 
-**Status 2026-12-07: A1, A2 and A3 done.** A1: Alembic baseline (revisions 0001 and 0002,
+**Status 2026-12-07: A1–A4 done.** A1: Alembic baseline (revisions 0001 and 0002,
 idempotent so `upgrade head` is safe on databases created by `create_all`), the
 `destination_reports` model and `DestinationReportStore`. A2: `services/destination_research.py`
 replaces the old cost researcher — two Tavily searches plus one strict DeepSeek extraction per
@@ -252,7 +252,10 @@ scoring for every candidate the budget covers. A3: the `budget` component (resea
 the selected scope vs the cap, deterministic penalty when over) and the `interests` component
 (researched fit per requested interest, curated tags as fallback) now drive the initial ranking;
 candidates with missing or partial research are `provisional` and lose ties; the budget weight
-slider is enabled. Next: A4 (sourced highlights in the popup), then A5.
+slider is enabled. A4: the card popup (`destination-details.tsx`) shows per-interest evidence,
+dated activity/event/food highlights with source links, report freshness and partial-report
+warnings, for every researched card, not only the shortlist. Next: A5 (dirty-evidence tests and
+docs).
 
 **Why.** The 35% budget weight never applied to the initial ranking (costs existed only for the
 3 shortlisted destinations), and interests were matched against four curated tags per airport
@@ -292,10 +295,12 @@ searches per month and asked for the research to be stored so it is never paid t
    partial match) and falls back to the curated profile, labelled by `interests_source`.
    Candidates with missing or partial research are `provisional` and lose ties. The `budget` and
    `interests` sliders are enabled; `context` stays off.
-6. **Popup.** The card popup gains sourced highlights (activities, events overlapping the
-   travel dates, food), each linked and dated, next to the existing cost breakdown. Bounded
-   inline (≤5 highlights plus sources) so history snapshots stay small; the full snippet list
-   stays in `destination_reports`.
+6. **Popup (A4).** The card popup gains sourced highlights (activities, events overlapping the
+   travel dates, food), each linked and dated, next to the cost breakdown: a per-interest fit
+   with its rationale, the dated highlights with source links, the report freshness and a
+   partial-report warning, on every researched card, not only the shortlist. Bounded inline
+   (≤5 highlights plus sources) so history snapshots stay small; the full snippet list stays in
+   `destination_reports`.
 7. **Orchestration** changes from discovery → climate → score → shortlist(research) to
    discovery → climate → research (all candidates) → score → shortlist confirmation. Cold
    latency grows to roughly 20–40 s at concurrency 4–6; the two-phase SSE variant is deferred.

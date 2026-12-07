@@ -2,8 +2,8 @@
 
 import { useEffect } from "react";
 
-import type { BudgetScope, Candidate } from "@/lib/types";
-import { formatDateTime, formatPrice, formatRange } from "@/lib/format";
+import type { BudgetScope, Candidate, ReportHighlight } from "@/lib/types";
+import { formatDate, formatDateTime, formatPrice, formatRange } from "@/lib/format";
 
 function hostOf(url: string): string {
   try {
@@ -17,6 +17,12 @@ const CONFIDENCE_NOTE: Record<string, string> = {
   high: "high: explicit recent prices from official or statistical sources",
   medium: "medium: travel-cost sites, not official statistics",
   low: "low: a single weak source",
+};
+
+const KIND_LABEL: Record<ReportHighlight["kind"], string> = {
+  activity: "Activity",
+  event: "Event",
+  food: "Food",
 };
 
 function Row({
@@ -39,7 +45,7 @@ function Row({
   );
 }
 
-export function CostDetails({
+export function DestinationDetails({
   candidate,
   budgetScope,
   onClose,
@@ -48,7 +54,7 @@ export function CostDetails({
   budgetScope: BudgetScope;
   onClose: () => void;
 }) {
-  const { destination, flight, cost, warnings } = candidate;
+  const { destination, flight, cost, report, warnings } = candidate;
   const nights = cost?.nights ?? null;
   const samples = cost?.lodging_samples ?? [];
   const dailyMin = cost?.daily_spending_min ?? null;
@@ -74,7 +80,7 @@ export function CostDetails({
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="cost-details-title"
+      aria-labelledby="destination-details-title"
       className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/75 p-4 sm:p-8"
       onClick={(event) => {
         // The card below also listens for clicks; a backdrop click must only close.
@@ -88,8 +94,8 @@ export function CostDetails({
       >
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 id="cost-details-title" className="text-lg font-semibold tracking-tight">
-              {destination.name} · cost details
+            <h2 id="destination-details-title" className="text-lg font-semibold tracking-tight">
+              {destination.name} · costs and researched evidence
             </h2>
             <p className="mt-0.5 text-xs text-stone-500">
               {destination.country} · {destination.airport}
@@ -100,29 +106,31 @@ export function CostDetails({
             type="button"
             autoFocus
             onClick={onClose}
-            aria-label="Close cost details"
+            aria-label="Close destination details"
             className="rounded-lg border border-stone-700 px-2.5 py-1 text-sm text-stone-400 transition hover:border-stone-500 hover:text-stone-200 focus:outline-none focus:ring-2 focus:ring-emerald-400/40"
           >
             ✕
           </button>
         </div>
 
-        <div className="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-400/5 px-4 py-3">
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-[10px] uppercase tracking-wider text-emerald-300/80">
-              {scopeLabel}
-            </span>
-            <span className="text-2xl font-semibold text-emerald-300">
-              {budgetScope === "flights"
-                ? formatPrice(cost?.total_min)
-                : formatRange(cost?.total_min, cost?.total_max)}
-            </span>
+        {cost ? (
+          <div className="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-400/5 px-4 py-3">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-[10px] uppercase tracking-wider text-emerald-300/80">
+                {scopeLabel}
+              </span>
+              <span className="text-2xl font-semibold text-emerald-300">
+                {budgetScope === "flights"
+                  ? formatPrice(cost.total_min)
+                  : formatRange(cost.total_min, cost.total_max)}
+              </span>
+            </div>
+            <p className="mt-1 text-[10px] text-stone-500">
+              Range, not a quote: lodging is Google&apos;s lowest room or rate plan; taxes,
+              checked bags and fees may be missing.
+            </p>
           </div>
-          <p className="mt-1 text-[10px] text-stone-500">
-            Range, not a quote: lodging is Google&apos;s lowest room or rate plan; taxes,
-            checked bags and fees may be missing.
-          </p>
-        </div>
+        ) : null}
 
         {cost ? (
           <dl className="mt-4">
@@ -286,7 +294,7 @@ export function CostDetails({
           </p>
         ) : null}
 
-        {budgetScope === "full" ? (
+        {budgetScope === "full" && cost ? (
           <div className="mt-4 rounded-xl border border-stone-800 bg-stone-950/40 p-4">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
               Why this daily range
@@ -301,10 +309,10 @@ export function CostDetails({
                 partial.
               </p>
             )}
-            {cost?.daily_spending_basis ? (
+            {cost.daily_spending_basis ? (
               <p className="mt-1 text-[11px] text-stone-500">{cost.daily_spending_basis}</p>
             ) : null}
-            {cost?.daily_spending_detail ? (
+            {cost.daily_spending_detail ? (
               <p className="mt-3 text-sm leading-relaxed text-stone-300">
                 {cost.daily_spending_detail}
               </p>
@@ -314,19 +322,104 @@ export function CostDetails({
                 below; running the search again re-reads them.
               </p>
             ) : null}
-            {cost?.research_confidence ? (
+            {cost.research_confidence ? (
               <p className="mt-3 text-[10px] text-stone-500">
                 Confidence: {CONFIDENCE_NOTE[cost.research_confidence] ?? cost.research_confidence}
               </p>
             ) : null}
+          </div>
+        ) : null}
 
-            {cost && cost.daily_spending_sources.length > 0 ? (
-              <div className="mt-3">
+        {report ? (
+          <div className="mt-4 rounded-xl border border-stone-800 bg-stone-950/40 p-4">
+            <div className="flex items-baseline justify-between gap-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-400">
+                Activities, events and food from the sources
+              </h3>
+              <span className="text-[10px] text-stone-500">
+                researched {formatDateTime(report.fetched_at)}
+              </span>
+            </div>
+            <p className="mt-1 text-[10px] leading-relaxed text-stone-500">
+              Extracted from web snippets for {report.month}/{report.travel_year}. Dated events
+              outside your travel window are filtered out. Titles link to the snippet they came
+              from; check the source before planning around them.
+            </p>
+            {report.partial ? (
+              <p className="mt-2 rounded border border-amber-400/20 bg-amber-400/5 px-2 py-1 text-[10px] text-amber-300/90">
+                Partial research: at least one mandatory cost is missing, so this destination is
+                ranked provisionally.
+              </p>
+            ) : null}
+
+            {report.interest_fit.length > 0 ? (
+              <ul className="mt-3 divide-y divide-stone-800/80">
+                {report.interest_fit.map((fit) => (
+                  <li key={fit.interest} className="flex items-start justify-between gap-3 py-2">
+                    <div className="min-w-0">
+                      <p className="text-xs text-stone-200">{fit.interest}</p>
+                      {fit.rationale ? (
+                        <p className="mt-0.5 text-[10px] leading-relaxed text-stone-500">
+                          {fit.rationale}
+                        </p>
+                      ) : null}
+                    </div>
+                    <span className="shrink-0 rounded bg-emerald-400/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                      {fit.score === null ? "no evidence" : `${Math.round(fit.score)}/100`}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-3 text-[11px] text-stone-500">
+                No researched interest evidence for this destination; its interests score uses
+                the curated airport profile instead.
+              </p>
+            )}
+
+            {report.highlights.length > 0 ? (
+              <ul className="mt-3 space-y-2 border-t border-stone-800 pt-3">
+                {report.highlights.map((highlight, index) => (
+                  <li key={`${highlight.title}-${index}`}>
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                      <span className="rounded bg-stone-800 px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-stone-400">
+                        {KIND_LABEL[highlight.kind]}
+                      </span>
+                      {highlight.source_url ? (
+                        <a
+                          href={highlight.source_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs text-sky-300 underline underline-offset-2 hover:text-sky-200"
+                        >
+                          {highlight.title} ↗
+                        </a>
+                      ) : (
+                        <span className="text-xs text-stone-200">{highlight.title}</span>
+                      )}
+                      {highlight.event_date ? (
+                        <span className="font-mono text-[10px] text-stone-500">
+                          {formatDate(highlight.event_date)}
+                        </span>
+                      ) : null}
+                    </div>
+                    {highlight.summary ? (
+                      <p className="mt-0.5 text-[10px] leading-relaxed text-stone-500">
+                        {highlight.summary}
+                      </p>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+
+            {report.sources.length > 0 ? (
+              <div className="mt-3 border-t border-stone-800 pt-2">
                 <p className="text-[10px] uppercase tracking-wider text-stone-500">
-                  Sources ({cost.daily_spending_sources.length})
+                  Research sources ({report.sources.length})
                 </p>
                 <ul className="mt-1.5 space-y-1">
-                  {cost.daily_spending_sources.map((source) => (
+                  {report.sources.map((source) => (
                     <li key={source.url} className="text-[11px] leading-snug">
                       <a
                         href={source.url}
@@ -342,6 +435,29 @@ export function CostDetails({
                 </ul>
               </div>
             ) : null}
+          </div>
+        ) : null}
+
+        {cost && cost.daily_spending_sources.length > 0 ? (
+          <div className="mt-3">
+            <p className="text-[10px] uppercase tracking-wider text-stone-500">
+              Cost sources ({cost.daily_spending_sources.length})
+            </p>
+            <ul className="mt-1.5 space-y-1">
+              {cost.daily_spending_sources.map((source) => (
+                <li key={source.url} className="text-[11px] leading-snug">
+                  <a
+                    href={source.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-sky-300 underline underline-offset-2 hover:text-sky-200"
+                  >
+                    {source.title ?? hostOf(source.url)}
+                  </a>
+                  <span className="text-stone-600"> · {hostOf(source.url)}</span>
+                </li>
+              ))}
+            </ul>
           </div>
         ) : null}
 
@@ -368,8 +484,9 @@ export function CostDetails({
         ) : null}
 
         <p className="mt-4 border-t border-stone-800 pt-3 text-[10px] leading-relaxed text-stone-600">
-          WhereNext AI estimates; it does not book. Daily spending is parsed from web search
-          snippets by an LLM and converted with ECB rates, so it can be wide or wrong.
+          WhereNext AI estimates; it does not book. Costs and highlights are parsed from web
+          search snippets by an LLM and converted with ECB rates, so they can be wide, stale or
+          wrong.
         </p>
       </div>
     </div>

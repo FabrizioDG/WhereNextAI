@@ -59,8 +59,10 @@ Continent/country targeting, example Japan (curated Flights fallback):
   (destination + travel year + month + prompt version, 90 days; partial reports 30) and
   attached to the candidate, so a repeat search costs no Tavily credits. The researched cost
   range feeds the budget weight and the interest fit feeds the interests weight in the initial
-  ranking; the highlights are stored for the card popup in the next slice. Prices without a
-  supporting snippet, events outside the travel window and unsourced highlights are dropped.
+  ranking; the popup on every researched card shows the per-interest evidence, the dated
+  activity/event/food highlights with their source links, and the report freshness. Prices
+  without a supporting snippet, events outside the travel window and unsourced highlights are
+  dropped.
 - **Climate preferences and 12-month climatology**: a preference selector (mild / warm and
   dry / hot / cool and dry) is blended into the climate score, and shortlisted cards show a
   12-month comfort strip with the best months and the travel month highlighted. Both use the

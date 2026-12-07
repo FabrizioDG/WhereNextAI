@@ -3,7 +3,7 @@
 import { useState, type MouseEvent } from "react";
 
 import { ClimateStrip } from "@/components/climate-strip";
-import { CostDetails } from "@/components/cost-details";
+import { DestinationDetails } from "@/components/destination-details";
 import type { BudgetScope, ClimateSummary } from "@/lib/types";
 import type { RankedCandidate } from "@/lib/scoring";
 import { formatDate, formatDateTime, formatPrice, formatRange } from "@/lib/format";
@@ -60,7 +60,7 @@ export function CandidateCard({
   budgetScope: BudgetScope;
 }) {
   const { candidate, score, coverage } = entry;
-  const { destination, flight, climate, warnings, component_scores, cost } = candidate;
+  const { destination, flight, climate, warnings, component_scores, cost, report } = candidate;
   const climateView = formatClimate(climate);
   const [detailsOpen, setDetailsOpen] = useState(false);
 
@@ -262,19 +262,24 @@ export function CandidateCard({
               ? ` · daily researched ${formatDateTime(cost.daily_spending_fetched_at)}`
               : ""}
           </p>
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation();
-              setDetailsOpen(true);
-            }}
-            className="mt-2 rounded-md border border-stone-700 px-2 py-1 text-[10px] text-stone-300 transition hover:border-emerald-400/40 hover:text-emerald-200 focus:outline-none focus:ring-2 focus:ring-emerald-400/40"
-          >
-            {budgetScope === "full" && cost.daily_spending_detail
-              ? "Why this daily range? →"
-              : "Cost breakdown →"}
-          </button>
         </div>
+      ) : null}
+
+      {cost || report ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            setDetailsOpen(true);
+          }}
+          className="mt-2 self-start rounded-md border border-stone-700 px-2 py-1 text-[10px] text-stone-300 transition hover:border-emerald-400/40 hover:text-emerald-200 focus:outline-none focus:ring-2 focus:ring-emerald-400/40"
+        >
+          {budgetScope === "full" && cost?.daily_spending_detail
+            ? "Why this daily range? →"
+            : report
+              ? "Destination details →"
+              : "Cost breakdown →"}
+        </button>
       ) : null}
 
       <div className="mt-auto pt-4">
@@ -330,8 +335,8 @@ export function CandidateCard({
         ))}
       </div>
 
-      {detailsOpen && cost ? (
-        <CostDetails
+      {detailsOpen && (cost || report) ? (
+        <DestinationDetails
           candidate={candidate}
           budgetScope={budgetScope}
           onClose={() => setDetailsOpen(false)}

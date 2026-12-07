@@ -7,7 +7,7 @@ and the cost popup)._
 
 | Item | Value |
 |---|---|
-| Phase | P2 core complete, plus **P2a** diagnostics, **P2b** full-trip costs/climate, **P2c** accounts/history, the **far-window fallback**, **budget scopes** and **destination targeting**; P2d reduced, P2e A1–A3 done (2026-12-07) |
+| Phase | P2 core complete, plus **P2a** diagnostics, **P2b** full-trip costs/climate, **P2c** accounts/history, the **far-window fallback**, **budget scopes** and **destination targeting**; P2d reduced, P2e A1–A4 done (2026-12-07) |
 | End-to-end | login → search → discovery → hard filters → climate → scoring → shortlist costs/research → full-trip budget → snapshot saved to history → reopen |
 | Live mode | SerpApi Explore + Flights; Hotels only when requested; Open-Meteo summaries and 12-month climatology; Tavily + DeepSeek destination research for every hard-filtered candidate (costs, interest fit, highlights); SerpApi and Tavily are capped and counted |
 | Fixture mode | 17-city synthetic dataset with synthetic climate, cost ranges and search history; no keys, no provider calls |
@@ -16,7 +16,7 @@ and the cost popup)._
 | Tests | **118 backend tests pass** (1 sandbox-blocked `tmp_path` case errors) |
 | Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
 | SerpApi usage | **114 / 250** searches in 2026-12 (`data/usage/serpapi.json`, after the live full-trip smoke) |
-| Next | P2e A4 (sourced highlights in the popup), then A5; P2d evaluation fixtures still pending |
+| Next | P2e A5 (dirty-evidence tests + docs); P2d evaluation fixtures still pending |
 
 ## Planned next slice — P2d/P2e (decided 2026-12-07; A1 and A2 implemented)
 
@@ -49,12 +49,41 @@ are fixed, and `AGENTS.md` must be updated with the same numbers.
 **Trade-off accepted**: cold latency grows to roughly 20–40 s because research runs before
 scoring. Two-phase rendering (results first, re-rank on SSE completion) is deferred.
 
-**Implementation order (A1–A3 done 2026-12-07).** A1 (Alembic + table), A2 (research pipeline +
-Tavily budget) and A3 (budget/interests scoring, provisional flag, slider) are implemented and
-tested. Remaining: A4 popup; A5 dirty-evidence tests + docs. `AGENTS.md` was updated with the new
-Tavily limits.
+**Implementation order (A1–A4 done 2026-12-07).** A1 (Alembic + table), A2 (research pipeline +
+Tavily budget), A3 (budget/interests scoring, provisional flag, slider) and A4 (sourced
+highlights in the popup) are implemented and tested. Remaining: A5 (dirty-evidence tests + docs).
+`AGENTS.md` was updated with the new Tavily limits.
 
 ## Latest changes — 2026-12-07
+
+### Sourced research in the destination popup (P2e A4)
+
+**Why.** A2 started storing per-interest evidence and dated highlights and A3 used the costs and
+interest fit for ranking, but nothing rendered the evidence: the card popup only existed for
+shortlisted destinations and only showed costs.
+
+**What changed:**
+
+- `components/cost-details.tsx` becomes `components/destination-details.tsx`
+  (`DestinationDetails`): the same accessible modal, now with two halves — the existing cost
+  breakdown, and a research section with the per-interest fit (`rationale` + score badge, or
+  "no evidence"), the dated activity/event/food highlights linked to their snippet, the report
+  freshness, a partial-research warning, and the research sources. Cost sections render only when
+  a `CostEstimate` exists, so the popup now opens for every researched card, shortlisted or not.
+- The card opens it with a label that matches what is inside: `Destination details →` when a
+  report exists (and `Why this daily range? →` for full-scope costs).
+- Frontend types gain `DestinationReport`, `InterestFit` and `ReportHighlight`, matching the API
+  shape that `Candidate.report` already carried since A2; no extra endpoint and no extra provider
+  call is needed to open the popup.
+
+**Checks.** `npm run typecheck` and `npm run lint` pass. Backend unchanged in this slice
+(118 tests pass from A3). No browser smoke was run in this sandbox, so the modal is typechecked
+and compiled, not visually verified.
+
+**Known limits.** The popup is per card: the shortlist table does not link to it. Highlights are
+LLM-selected snippets, can be generic or stale, and are shown as evidence with their source, not
+as recommendations. The full snippet text is not rendered, only the extracted items and their
+links.
 
 ### Budget and researched interests now drive the initial ranking (P2e A3)
 
@@ -854,8 +883,8 @@ last successful build/smoke evidence is from P2.
 
 1. **P2d**: Alembic baseline for every table, plus fixtures for events outside the travel
    window, invalid citation indexes, prompt injection and stale reports.
-2. **P2e**: A1–A3 done (schema, research pipeline + Tavily budget, budget/interests in the
-   ranking); next A4 (sourced highlights in the popup), then A5 (dirty-evidence tests + docs).
+2. **P2e**: A1–A4 done (schema, research pipeline + Tavily budget, budget/interests in the
+   ranking, sourced highlights in the popup); next A5 (dirty-evidence tests + docs).
 3. **Coverage**: extend the curated fallback list beyond the 46 fixture/global airports (or
    allow a second sample date); evaluate Amadeus if a commercial agreement is acceptable.
    Flight-provider alternatives are compared in `docs/FLIGHT_PROVIDER_OPTIONS.md`.
