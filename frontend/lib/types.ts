@@ -103,6 +103,20 @@ export interface CostSource {
   retrieved_at: string | null;
 }
 
+export interface LodgingSample {
+  name: string;
+  property_type: string | null;
+  nightly: number | null;
+  total: number | null;
+  currency: string;
+  rating: number | null;
+  source_url: string | null;
+  property_token?: string | null;
+  google_hotels_url?: string | null;
+  is_cheapest: boolean;
+  is_typical: boolean;
+}
+
 export interface CostEstimate {
   currency: string;
   per_person: boolean;
@@ -118,9 +132,15 @@ export interface CostEstimate {
   lodging_nightly_max: number | null;
   lodging_source: "serpapi_google_hotels" | "research" | "fixture" | null;
   lodging_fetched_at: string | null;
+  lodging_property: string | null;
+  lodging_property_type: string | null;
+  lodging_source_url: string | null;
+  lodging_quotes_count: number | null;
+  lodging_samples?: LodgingSample[];
   daily_spending_min: number | null;
   daily_spending_max: number | null;
   daily_spending_basis: string | null;
+  daily_spending_detail: string | null;
   daily_spending_fetched_at: string | null;
   daily_spending_sources: CostSource[];
   research_confidence: "low" | "medium" | "high" | null;

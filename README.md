@@ -60,7 +60,10 @@ Continent/country targeting, example Japan (curated Flights fallback):
   query yields no usable ranges, the next one targets what is still missing. Results show
   min–max ranges, confidence, sources and explicit `complete`/`partial`/`unknown`
   completeness. With SerpApi hotel quotes on, lodging is quoted and only daily spending is
-  researched; with them off, lodging is also a research estimate.
+  researched; with them off, lodging is also a research estimate. The card's cost popup lists
+  the Google Hotels properties behind the nightly range (cheapest → median), with each
+  property's nightly "from" price, stay total, type, rating and a link to Google Hotels for the
+  same dates and occupancy.
 - **Climate preferences and 12-month climatology**: a preference selector (mild / warm and
   dry / hot / cool and dry) is blended into the climate score, and shortlisted cards show a
   12-month comfort strip with the best months and the travel month highlighted. Both use the

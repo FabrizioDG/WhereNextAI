@@ -12,12 +12,128 @@ _Last updated: 2026-12-07 (full-trip researched costs and 12-month climate)._
 | Fixture mode | 17-city synthetic dataset with synthetic climate, cost ranges and search history; no keys, no provider calls |
 | Accounts | local SQLite accounts, scrypt hashes, HttpOnly session cookies, admin manages sign-ins; first admin from `ADMIN_EMAIL`/`ADMIN_PASSWORD` |
 | Costs | researched min–max ranges persisted in `destination_costs` (destination + month + prompt version), reused for `COST_RESEARCH_TTL_DAYS` (90) |
-| Tests | **98 backend tests collected, 97 passing** (1 sandbox-blocked `tmp_path` case) |
+| Tests | **102 backend tests collected, 101 passing** (1 sandbox-blocked `tmp_path` case) |
 | Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
 | SerpApi usage | **114 / 250** searches in 2026-12 (`data/usage/serpapi.json`, after the live full-trip smoke) |
 | Next | P2d: detail pages, occupancy, Alembic, evaluation suite |
 
 ## Latest changes — 2026-12-07
+
+### Daily-cost narrative and a cost popup on the card
+
+**Why.** The full-trip card showed a daily range (e.g. Buenos Aires €37–111/day) with no
+explanation of the spread, and one destination carried an amber warning because the LLM's
+`daily_basis` string exceeded the 200-character limit — the strict validator threw away the
+whole extraction, prices included.
+
+**What changed — backend:**
+
+- **Validation fix**: free-text fields (`daily_basis`, `notes`, new `daily_detail`) are now
+  clamped to their documented limit before validation instead of rejecting the payload, so a
+  verbose answer can no longer discard usable prices. Regression test feeds a 250/2000/900-char
+  answer and expects the prices to survive, truncated.
+- **Richer extraction**: the same Tavily + DeepSeek call now also returns `daily_detail` (2–4
+  sentences: what the low end assumes, what the high end assumes, which restaurants /
+  transport / attractions each implies, explicitly no invented prices). The prompt asks the
+  model to say the sources are vague when they are, and to mention prices only when a snippet
+  states them. No extra LLM call: same call, same per-run caps.
+- **Plumbing**: `ExtractedCosts.daily_detail` → `CostResearchResult.detail` → payload
+  `daily_detail` → `CostEstimate.daily_spending_detail`, so it is persisted, cached and
+  returned with the search. Fixture mode returns a clearly synthetic narrative
+  (`FIXTURE_DETAIL`). `COST_PROMPT_VERSION` bumped to **2**, so version-1 cached rows are
+  re-researched on the next search (Tavily + LLM only, no SerpApi).
+
+**What changed — frontend:**
+
+- New `components/cost-details.tsx`: accessible modal (`role="dialog"`, Escape / backdrop /
+  ✕ to close) with the breakdown behind the total — flight, lodging (incl. nightly rate and
+  source), daily spending × nights, freshness — plus the "Why this daily range" narrative,
+  research confidence legend, source links, assumptions and caveats.
+- `candidate-card.tsx` is now a client component: clicking anywhere on the card opens the
+  popup, and a `Why this daily range? →` / `Cost breakdown →` button gives the keyboard path.
+  Links and buttons inside the card keep their own behaviour (clicks on them do not open it).
+  The card still shows only the total, the one-line basis and the research/source line.
+
+**Tests.** `tests/test_cost_research.py` gained the over-long-narrative case, a
+`daily_spending_detail` assertion in the full-scope cost test and in the fixture API test;
+`tests/test_cache.py` covers cheapest+median and the single-property fallback:
+**102 backend tests collected, 101 passing** (1 sandbox-blocked `tmp_path` case). `ruff check`,
+`npm run typecheck` and `npm run lint` pass; `next build` still blocked by the sandbox.
+
+**Backfill for the two existing runs (no provider calls).** The August-2027 rows for Krakow,
+Buenos Aires and Cairo and both stored snapshots were patched by hand from the extraction
+`notes` already in `destination_costs` (`_scratch/backfill_cost_narratives.py`, gitignored):
+`daily_detail` added, `version` set to 2 so a future search reuses the rows, and the stale
+`Cost research could not be validated` warning removed from the snapshots (it was the
+over-long-`daily_basis` bug, not a data caveat). The database was backed up first to
+`_scratch/wherenext-before-narratives.db`. The hand-written texts are explicitly a budget-vs-
+mid-range reading of the stored evidence, not a fresh Tavily/DeepSeek run.
+
+**Lodging quote traceability.** A user asked where "€22 per night" for Buenos Aires came from.
+The stored SerpApi `google_hotels` response shows the cheapest matching property for
+2027-08-14→26 (2 adults, EUR): `HOTEL DOS MUNDOS`, a 3-star hotel rated 4.0, `total_rate`
+€263 for 12 nights and `rate_per_night` €22, so the arithmetic (€263 ÷ 2 travellers) was
+right — the label was not. Google returns budget hostels with `type: "hotel"` (Viajero Hostel
+€282, Hostel Downtown €287), so the quote is the cheapest bed in the result set, taxes
+excluded, not a representative mid-range room (Cairo's cheapest was "Green hostel" at €99 for
+the stay). `CostEstimate` now carries `lodging_property`, `lodging_property_type` and
+`lodging_source_url`; the popup shows "Cheapest matching property: … · property page ↗" and the
+assumption text says the quote is the cheapest match. Both snapshots were backfilled from the
+cached raw responses (`_scratch/backfill_lodging_property.py`), backup
+`_scratch/wherenext-before-lodging-property.db`.
+
+**Lodging range: cheapest → median.** The selection rule was then changed as requested:
+`SerpApiHotelsProvider` keeps the cheapest matching property as `total`/`nightly` and adds
+`total_max`/`nightly_max` (median of the matching set, `None` when only one property matches),
+plus `quotes_count`. `CostEstimate` exposes it as `lodging_min/max`, `lodging_nightly_min/max`
+and `lodging_quotes_count`; `total_max` already used the lodging upper bound, so the full-trip
+range and the range-aware budget verdict now include the median. For the two saved runs the
+range became Krakow €151–€256 pp (€25–€43/night, n=17), Buenos Aires €132–€250 pp
+(€22–€42/night, n=18) and Cairo €50–€133 pp (€8–€22/night, n=18); totals
+€591–€948 / €1,609–€2,615 / €952–€1,311, all still `within` the €3,000 cap. Backfilled the two
+snapshots from the cached raw responses (`_scratch/backfill_median_lodging.py`, backup
+`_scratch/wherenext-before-median-lodging.db`); the script recomputes `total_min` and aborts if
+it differs from the stored value, and the budget verdict is recomputed with the real
+`_budget_verdict`.
+
+**Lodging property list in the popup.** The range was still opaque: the popup named only the
+cheapest property and the count. Requested follow-up: show the properties the nightly figures
+come from. `LodgingSample` (name, type, nightly, stay total, rating, source link, `is_cheapest`,
+`is_typical`) is now part of `CostEstimate.lodging_samples`; `SerpApiHotelsProvider` keeps up to
+20 matching properties sorted by stay total, flags the cheapest and the property nearest the
+median (if the median sits past the cap it is swapped in for the last row), and `_build_cost`
+copies the list. The popup renders "Hotel properties behind this estimate" with the rule
+(cheapest → median, one unit ÷ travellers) and one row per property — linked name, type, rating,
+nightly and total, `cheapest`/`median` badges, scrollable. Snapshots saved before this change
+fall back to the old one-line cheapest-property paragraph; research and fixture lodging have no
+property list, so the row keeps saying "researched"/"fixture". The list reflects only what
+Google Hotels returned (taxes may be excluded); it is evidence, not availability. The cached
+`google_hotels` payloads were still in `cache_entries`, so the three snapshots that already
+carried a cheapest→median range were backfilled without provider calls
+(`_scratch/backfill_lodging_samples.py`, backup `_scratch/wherenext-before-lodging-samples.db`);
+the script rebuilds the samples and aborts if the quote count or median drifts. The older
+point-quote snapshot (id 3) keeps the fallback paragraph.
+
+**"From" pricing and property links.** After a user compared the €22/night Buenos Aires quote
+with Booking.com (€352 for 14 nights) the wording and traceability changed. Every nightly row
+now reads "from €X / night" with the caveat that it is Google's lowest room/rate plan and may
+exclude taxes or fees; the summary row says "Google's lowest, taxes may be excluded" and the
+lodging assumption spells out that the room and rate conditions are unverified. Each
+`LodgingSample` also carries `property_token` and `google_hotels_url`, so the property name
+in the popup opens Google Hotels instead of the homepage SerpApi returned. The URL is
+`https://www.google.com/travel/search?q=…&qs=CAE4AA&ts=…&hl=en&gl=IT&curr=EUR`, where `ts` is
+a base64url protobuf encoding check-in, check-out, adults and currency (field layout decoded
+from a real URL, see SerpApi's "Decoding Protobuf Messages Without Access to the Schema", and
+locked by `test_google_hotels_stay_parameter_matches_a_real_url`). Without `ts` Google opens
+the property with its own default dates; a stored link was fetched and rendered "Aug 14 – 26,
+2027" with the 12-night stay prices. Existing snapshots were backfilled from the cached
+payloads (`_scratch/backfill_lodging_links.py`, backup
+`_scratch/wherenext-before-dates-ts.db`, 160 links across 3 snapshots).
+
+**Known limits.** The narrative is LLM prose over the same snippets: it can be generic, and it
+is only as good as the snippets (blogs, outdated prices). It is stored with the estimate, so an
+old snapshot shows the old text. Only shortlisted destinations in the `full` scope carry daily
+spending at all. The popup is per card; the shortlist table does not link to it.
 
 ### Provider usage strip and DeepSeek balance
 

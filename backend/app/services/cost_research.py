@@ -7,7 +7,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
@@ -18,7 +25,7 @@ from app.models.schemas import CostSource, Destination
 from app.providers.http import ProviderError
 
 # Bump when the prompt or the extracted schema changes: old rows are then ignored.
-COST_PROMPT_VERSION = 1
+COST_PROMPT_VERSION = 2
 
 DAILY_MIN_EUR = 3
 DAILY_MAX_EUR = 1500
@@ -38,15 +45,27 @@ class ExtractedRange(BaseModel):
         return self
 
 
+# Free-text fields are cosmetic: an over-long answer must not discard usable prices.
+_TEXT_LIMITS = {"daily_basis": 200, "daily_detail": 1200, "notes": 500}
+
+
 class ExtractedCosts(BaseModel):
     """Strict shape returned by the LLM; anything else is rejected."""
 
     daily: ExtractedRange | None = None
     lodging_nightly: ExtractedRange | None = None
-    daily_basis: str | None = Field(default=None, max_length=200)
+    daily_basis: str | None = Field(default=None, max_length=_TEXT_LIMITS["daily_basis"])
+    daily_detail: str | None = Field(default=None, max_length=_TEXT_LIMITS["daily_detail"])
     confidence: Literal["low", "medium", "high"] = "low"
     source_indexes: list[int] = Field(default_factory=list, max_length=8)
-    notes: str | None = Field(default=None, max_length=500)
+    notes: str | None = Field(default=None, max_length=_TEXT_LIMITS["notes"])
+
+    @field_validator("daily_basis", "daily_detail", "notes", mode="before")
+    @classmethod
+    def _truncate_text(cls, value: Any, info: ValidationInfo) -> Any:
+        if isinstance(value, str):
+            return value.strip()[: _TEXT_LIMITS[info.field_name]] or None
+        return value
 
 
 @dataclass
@@ -56,6 +75,7 @@ class CostResearchResult:
     lodging_nightly_min_eur: float | None = None
     lodging_nightly_max_eur: float | None = None
     basis: str | None = None
+    detail: str | None = None
     confidence: Literal["low", "medium", "high"] | None = None
     sources: list[CostSource] = field(default_factory=list)
     fetched_at: datetime | None = None
@@ -150,6 +170,7 @@ Rules:
   {"daily": {"min": number, "max": number, "currency": "ISO"} or null,
    "lodging_nightly": {"min": number, "max": number, "currency": "ISO"} or null,
    "daily_basis": string,
+   "daily_detail": string,
    "confidence": "low" | "medium" | "high",
    "source_indexes": [1, 2],
    "notes": string}
@@ -158,6 +179,13 @@ Rules:
 - "currency" is the ISO code of the numbers you report; do not convert currencies.
 - "source_indexes" are the 1-based snippet numbers that support the numbers.
 - If a range is not supported by the snippets, return null for that field.
+- "daily_basis": one short sentence (max 200 characters) naming what the daily range covers.
+- "daily_detail": 2 to 4 plain sentences explaining the daily range, because it is often wide.
+  State what the low end assumes and what the high end assumes (for example street food and free
+  sights versus mid-range restaurants and paid museums), which kinds of restaurants,
+  transport and attractions each end implies, and what would push a traveller to the top of the
+  range. Mention prices only when a snippet states them. If the snippets do not explain the
+  spread, say that the sources are vague instead of guessing. No lodging, no markdown, no lists.
 - confidence: high = explicit recent prices from official/statistical sources, medium =
   travel-cost sites, low = a single weak source."""
 
@@ -207,9 +235,10 @@ def _cost_query(
             f"hotel double room price {month_name}"
         )
     if daily_missing and not lodging_missing:
+        # Asking for budget vs mid-range prices is what makes the spread explainable.
         return (
-            f"{base} food drink attractions local transport prices per person per day "
-            "travel budget"
+            f"{base} backpacker vs mid-range daily budget food drink restaurant meal prices "
+            "attractions local transport per person per day travel budget"
         )
     if lodging_missing and not daily_missing:
         return f"{base} average hotel room price per night {month_name}"
@@ -285,6 +314,7 @@ class LiveCostResearcher:
         seen_urls: set[str] = set()
         confidence = None
         basis = None
+        detail = None
         notes = None
         warning: str | None = None
         searches_done = 0
@@ -352,6 +382,7 @@ class LiveCostResearcher:
                     daily_min = daily_max = None
                 else:
                     basis = extracted.daily_basis
+                    detail = extracted.daily_detail
             if extracted.lodging_nightly is not None and lodging_min is None:
                 rate = await self._rate(extracted.lodging_nightly.currency)
                 lodging_min = _eur(
@@ -395,6 +426,7 @@ class LiveCostResearcher:
             "lodging_nightly_min_eur": lodging_min,
             "lodging_nightly_max_eur": lodging_max,
             "basis": basis,
+            "daily_detail": detail,
             "confidence": confidence,
             "sources": [source.model_dump(mode="json") for source in sources],
             "notes": notes,
@@ -434,11 +466,19 @@ class LiveCostResearcher:
             lodging_nightly_min_eur=payload.get("lodging_nightly_min_eur"),
             lodging_nightly_max_eur=payload.get("lodging_nightly_max_eur"),
             basis=payload.get("basis"),
+            detail=payload.get("daily_detail"),
             confidence=confidence if confidence in {"low", "medium", "high"} else None,
             sources=sources,
             fetched_at=fetched_at,
             cached=cached,
         )
+
+
+FIXTURE_DETAIL = (
+    "Synthetic fixture narrative, not researched: the low end assumes street food, local buses "
+    "and free sights; the high end assumes mid-range restaurants, paid museums and a taxi or two "
+    "per day. Real sources are only used in live mode."
+)
 
 
 class FixtureCostResearcher:
@@ -462,6 +502,7 @@ class FixtureCostResearcher:
             lodging_nightly_min_eur=row.get("lodging_min"),
             lodging_nightly_max_eur=row.get("lodging_max"),
             basis=row.get("basis"),
+            detail=row.get("detail") or FIXTURE_DETAIL,
             confidence=None,
             fetched_at=datetime.now(UTC),
             fixture=True,

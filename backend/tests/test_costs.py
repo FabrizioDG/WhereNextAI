@@ -8,6 +8,7 @@ from app.models.schemas import (
     ClimateSummary,
     Destination,
     FlightOffer,
+    LodgingSample,
     SearchRequest,
 )
 from app.providers.base import ProviderResult
@@ -106,6 +107,30 @@ class FakeHotels:
             source_url="https://example.com/hotel",
             source_label="Official site",
             limitations=[],
+            total_max=500,
+            nightly_max=71,
+            quotes_count=5,
+            samples=[
+                LodgingSample(
+                    name="Hotel Example",
+                    property_type="hotel",
+                    nightly=43,
+                    total=300,
+                    rating=4.2,
+                    source_url="https://example.com/hotel",
+                    property_token="TOKEN_EXAMPLE",
+                    google_hotels_url="https://www.google.com/travel/hotels/entity/TOKEN_EXAMPLE",
+                    is_cheapest=True,
+                ),
+                LodgingSample(
+                    name="Hotel Median",
+                    property_type="hotel",
+                    nightly=71,
+                    total=500,
+                    rating=4.0,
+                    is_typical=True,
+                ),
+            ],
         )
 
 
@@ -126,12 +151,23 @@ def test_shortlist_builds_per_person_known_costs_and_budget_verdict():
     assert candidate.cost is not None
     assert candidate.cost.flight == 120
     assert candidate.cost.lodging == 150  # 300 total / 2 travellers
+    assert candidate.cost.lodging_min == 150
+    assert candidate.cost.lodging_max == 250  # median 500 / 2 travellers
     assert candidate.cost.total_min == 270
     assert candidate.cost.nights == 7
     assert candidate.cost.rooms == 1
     assert candidate.cost.completeness == "partial"
     assert candidate.cost.daily_spending_min is None
     assert candidate.budget_verdict == "within"  # 270 known <= 500 budget
+    assert [sample.name for sample in candidate.cost.lodging_samples] == [
+        "Hotel Example",
+        "Hotel Median",
+    ]
+    assert candidate.cost.lodging_samples[0].is_cheapest is True
+    assert candidate.cost.lodging_samples[1].rating == 4.0
+    assert candidate.cost.lodging_samples[0].google_hotels_url == (
+        "https://www.google.com/travel/hotels/entity/TOKEN_EXAMPLE"
+    )
     assert any("Shortlist" in warning for warning in result.warnings)
 
 

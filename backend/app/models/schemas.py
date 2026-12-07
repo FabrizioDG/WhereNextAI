@@ -178,6 +178,22 @@ class CostSource(BaseModel):
     retrieved_at: datetime | None = None
 
 
+class LodgingSample(BaseModel):
+    """One property from the hotel search, kept so the nightly range stays traceable."""
+
+    name: str
+    property_type: str | None = None
+    nightly: float | None = None
+    total: float | None = None
+    currency: str = Field(default="EUR", min_length=3, max_length=3)
+    rating: float | None = None
+    source_url: str | None = None
+    property_token: str | None = None
+    google_hotels_url: str | None = None
+    is_cheapest: bool = False
+    is_typical: bool = False
+
+
 class CostEstimate(BaseModel):
     """Per-person, round-trip estimate. Unknown mandatory costs stay `None`, never zero."""
 
@@ -195,9 +211,15 @@ class CostEstimate(BaseModel):
     lodging_nightly_max: float | None = None
     lodging_source: Literal["serpapi_google_hotels", "research", "fixture"] | None = None
     lodging_fetched_at: datetime | None = None
+    lodging_property: str | None = None
+    lodging_property_type: str | None = None
+    lodging_source_url: str | None = None
+    lodging_quotes_count: int | None = None
+    lodging_samples: list[LodgingSample] = Field(default_factory=list)
     daily_spending_min: float | None = None
     daily_spending_max: float | None = None
     daily_spending_basis: str | None = None
+    daily_spending_detail: str | None = None
     daily_spending_fetched_at: datetime | None = None
     daily_spending_sources: list[CostSource] = Field(default_factory=list)
     research_confidence: Literal["low", "medium", "high"] | None = None

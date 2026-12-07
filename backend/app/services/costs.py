@@ -231,12 +231,24 @@ def _build_cost(
 
     lodging_pp = round(quote.total / request.travelers, 2) if quote else None
     lodging_pp_min = lodging_pp
-    lodging_pp_max = lodging_pp
+    lodging_pp_max = (
+        round(quote.total_max / request.travelers, 2)
+        if quote is not None and quote.total_max is not None
+        else lodging_pp
+    )
     lodging_nightly = quote.nightly if quote else None
     lodging_nightly_min = quote.nightly if quote else None
-    lodging_nightly_max = quote.nightly if quote else None
+    lodging_nightly_max = (
+        quote.nightly_max
+        if quote is not None and quote.nightly_max is not None
+        else lodging_nightly
+    )
     lodging_source = "serpapi_google_hotels" if quote else None
     lodging_fetched_at = quote.fetched_at if quote else None
+    lodging_property = quote.property_name if quote else None
+    lodging_property_type = quote.property_type if quote else None
+    lodging_source_url = quote.source_url if quote else None
+    lodging_quotes_count = quote.quotes_count if quote else None
 
     if quote is None and research is not None and research.has_lodging:
         lodging_nightly_min = research.lodging_nightly_min_eur
@@ -249,12 +261,16 @@ def _build_cost(
     daily_min = research.daily_min_eur if full_trip and research else None
     daily_max = research.daily_max_eur if full_trip and research else None
     daily_basis = research.basis if full_trip and research else None
+    daily_detail = research.detail if full_trip and research else None
 
     if quote is not None:
         lodging_note = (
             "Lodging was estimated for information and is excluded from the flight-only budget."
             if flights_only
-            else "Lodging is one unit divided by travellers; room capacity is not verified."
+            else "Lodging runs from the cheapest matching property to the median of the "
+            "matching set, one unit divided by travellers; Google's nightly figure is the "
+            "cheapest room/rate plan it found, and taxes, room capacity and rate conditions "
+            "are not verified."
         )
     elif research is not None and research.has_lodging:
         lodging_note = (
@@ -332,9 +348,15 @@ def _build_cost(
         lodging_nightly_max=lodging_nightly_max,
         lodging_source=lodging_source,
         lodging_fetched_at=lodging_fetched_at,
+        lodging_property=lodging_property,
+        lodging_property_type=lodging_property_type,
+        lodging_source_url=lodging_source_url,
+        lodging_quotes_count=lodging_quotes_count,
+        lodging_samples=quote.samples if quote else [],
         daily_spending_min=daily_min,
         daily_spending_max=daily_max,
         daily_spending_basis=daily_basis,
+        daily_spending_detail=daily_detail,
         daily_spending_fetched_at=research.fetched_at if full_trip and research else None,
         daily_spending_sources=research.sources if full_trip and research else [],
         research_confidence=research.confidence if research else None,

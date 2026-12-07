@@ -105,6 +105,9 @@ class FakeHotels:
             source_url="https://example.com/hotel",
             source_label="Official site",
             limitations=[],
+            total_max=420,
+            nightly_max=60,
+            quotes_count=4,
         )
 
 
@@ -175,6 +178,7 @@ def extracted(currency: str = "EUR", daily=(54, 108), lodging=(108, 216)) -> dic
         "daily": {"min": daily[0], "max": daily[1], "currency": currency},
         "lodging_nightly": {"min": lodging[0], "max": lodging[1], "currency": currency},
         "daily_basis": "meals, local transport, attractions",
+        "daily_detail": "Low end: street food. High end: mid-range restaurants and museums.",
         "confidence": "medium",
         "source_indexes": [1],
         "notes": "snippet 1",
@@ -380,6 +384,29 @@ def test_non_eur_prices_are_converted_by_ecb_rate():
     assert (result.lodging_nightly_min_eur, result.lodging_nightly_max_eur) == (100, 200)
 
 
+def test_overlong_narrative_is_truncated_instead_of_discarding_prices():
+    stable_id = f"test-long-{os.urandom(4).hex()}"
+    researcher = LiveCostResearcher(
+        Settings(data_mode="fixture"),
+        tavily=FakeTavily(snippets()),
+        llm=FakeLLM(
+            extracted()
+            | {"daily_basis": "x" * 250, "daily_detail": "y" * 2000, "notes": "z" * 900}
+        ),
+        fx=FakeFX(1.0),
+        store=DestinationCostStore(get_session_factory()),
+    )
+
+    result = asyncio.run(researcher.estimate(build_destination(stable_id), 12))
+
+    # A cosmetic overflow must never cost the researched prices (the old behaviour warned and
+    # dropped the whole extraction).
+    assert (result.daily_min_eur, result.daily_max_eur) == (54, 108)
+    assert len(result.basis or "") == 200
+    assert len(result.detail or "") == 1200
+    assert result.warning is None
+
+
 def full_research() -> CostResearchResult:
     return CostResearchResult(
         daily_min_eur=30,
@@ -387,6 +414,7 @@ def full_research() -> CostResearchResult:
         lodging_nightly_min_eur=80,
         lodging_nightly_max_eur=120,
         basis="meals, local transport, attractions",
+        detail="Low end: street food. High end: mid-range restaurants and museums.",
         confidence="medium",
         fetched_at=datetime.now(UTC),
     )
@@ -414,6 +442,9 @@ def test_full_scope_totals_and_straddling_verdict():
     assert candidate.cost.lodging_min == 40  # 80 / 2 travellers
     assert candidate.cost.lodging_max == 60
     assert (candidate.cost.daily_spending_min, candidate.cost.daily_spending_max) == (30, 50)
+    assert candidate.cost.daily_spending_detail == (
+        "Low end: street food. High end: mid-range restaurants and museums."
+    )
     assert candidate.cost.total_min == 370  # 120 + 40 + 30*7
     assert candidate.cost.total_max == 530  # 120 + 60 + 50*7
     assert candidate.cost.completeness == "complete"
@@ -491,8 +522,13 @@ def test_full_scope_uses_serpapi_lodging_when_hotels_are_requested():
     assert candidate.cost is not None
     assert candidate.cost.lodging_source == "serpapi_google_hotels"
     assert candidate.cost.lodging_min == 150  # 300 / 2 travellers
+    assert candidate.cost.lodging_max == 210  # median 420 / 2 travellers
+    assert candidate.cost.lodging_quotes_count == 4
+    assert candidate.cost.lodging_property == "Hotel Example"
+    assert candidate.cost.lodging_source_url == "https://example.com/hotel"
     assert candidate.cost.daily_spending_min == 30
     assert candidate.cost.total_min == 480  # 120 + 150 + 30*7
+    assert candidate.cost.total_max == 680  # 120 + 210 + 50*7
 
 
 def test_fixture_full_scope_returns_synthetic_complete_estimates(client, search_payload):
@@ -513,4 +549,6 @@ def test_fixture_full_scope_returns_synthetic_complete_estimates(client, search_
         assert cost["lodging_source"] == "fixture"
         assert cost["total_min"] <= cost["total_max"]
         assert cost["daily_spending_min"] <= cost["daily_spending_max"]
+        # The card's popup needs a narrative even without provider keys.
+        assert cost["daily_spending_detail"]
     assert any("synthetic" in warning for warning in body["meta"]["warnings"])

@@ -9,7 +9,14 @@ from pathlib import Path
 import pytest
 
 from app.config import Settings
-from app.models.schemas import Candidate, ClimateSummary, Destination, FlightOffer, SearchRequest
+from app.models.schemas import (
+    Candidate,
+    ClimateSummary,
+    Destination,
+    FlightOffer,
+    LodgingSample,
+    SearchRequest,
+)
 from app.providers.base import ProviderResult
 from app.providers.serpapi_hotels import LodgingQuote
 from app.services.discovery import LiveProvidersUnavailable, run_search
@@ -217,6 +224,18 @@ def test_live_search_falls_back_to_flights_outside_explore_horizon():
                 source_url="https://example.com/hotel",
                 source_label="Official site",
                 limitations=[],
+                quotes_count=4,
+                samples=[
+                    LodgingSample(
+                        name="Hotel Example",
+                        property_type="hotel",
+                        nightly=50,
+                        total=300,
+                        rating=4.3,
+                        source_url="https://example.com/hotel",
+                        is_cheapest=True,
+                    )
+                ],
             )
 
     flights = Flights()
@@ -251,6 +270,11 @@ def test_live_search_falls_back_to_flights_outside_explore_horizon():
     assert shortlisted
     assert all(candidate.cost is not None for candidate in shortlisted)
     assert all(candidate.cost.flight == 120 for candidate in shortlisted if candidate.cost)
+    assert all(
+        candidate.cost.lodging_samples[0].name == "Hotel Example"
+        for candidate in shortlisted
+        if candidate.cost
+    )
 
 
 def test_disabled_hotels_skip_lodging_and_keep_flight_confirmation():

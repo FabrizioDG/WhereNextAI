@@ -277,6 +277,136 @@ def test_hotels_prefers_hotel_over_cheaper_rental():
     assert quote.source_label == "Official site"
 
 
+def test_hotels_return_cheapest_and_median_of_the_matching_set():
+    payload = {
+        "properties": [
+            {
+                "name": "Budget Hotel",
+                "type": "hotel",
+                "property_token": "TOKEN_BUDGET",
+                "total_rate": {"extracted_lowest": 700},
+                "rate_per_night": {"extracted_lowest": 100},
+                "link": "https://example.com/budget",
+            },
+            {
+                "name": "Middle Hotel",
+                "type": "hotel",
+                "total_rate": {"extracted_lowest": 900},
+                "rate_per_night": {"extracted_lowest": 129},
+                "link": "https://example.com/middle",
+            },
+            {
+                "name": "Pricey Hotel",
+                "type": "hotel",
+                "total_rate": {"extracted_lowest": 1100},
+                "rate_per_night": {"extracted_lowest": 157},
+                "link": "https://example.com/pricey",
+            },
+        ]
+    }
+
+    async def run():
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+        async with httpx.AsyncClient(transport=transport) as client:
+            from app.providers.serpapi_hotels import SerpApiHotelsProvider
+
+            provider = SerpApiHotelsProvider("key", client=client, cache=TTLCache(ttl_seconds=60))
+            return await provider.estimate(
+                destination=Destination(
+                    stable_id="athens-ath",
+                    name="Athens",
+                    country="Greece",
+                    airport="ATH",
+                    lat=37.98,
+                    lon=23.72,
+                ),
+                check_in=date(2027, 1, 18),
+                check_out=date(2027, 1, 25),
+                travelers=2,
+                nights=7,
+            )
+
+    quote = asyncio.run(run())
+
+    assert quote is not None
+    assert quote.property_name == "Budget Hotel"
+    assert (quote.total, quote.total_max) == (700.0, 900.0)
+    assert quote.nightly == 100.0
+    assert quote.nightly_max == round(900 / 7, 2)
+    assert quote.quotes_count == 3
+    assert [sample.name for sample in quote.samples] == [
+        "Budget Hotel",
+        "Middle Hotel",
+        "Pricey Hotel",
+    ]
+    assert [sample.nightly for sample in quote.samples] == [100.0, 129.0, 157.0]
+    assert quote.samples[0].is_cheapest is True
+    assert [sample.is_typical for sample in quote.samples] == [False, True, False]
+    assert quote.samples[1].source_url == "https://example.com/middle"
+    assert quote.samples[0].property_token == "TOKEN_BUDGET"
+    from app.providers.serpapi_hotels import google_hotels_stay_parameter
+
+    stay = google_hotels_stay_parameter(date(2027, 1, 18), date(2027, 1, 25), 2)
+    assert quote.samples[0].google_hotels_url == (
+        "https://www.google.com/travel/search?q=Budget%20Hotel%2C%20Athens"
+        f"&qs=CAE4AA&ts={stay}&hl=en&gl=IT&curr=EUR"
+    )
+    assert quote.samples[1].google_hotels_url == (
+        "https://www.google.com/travel/search?q=Middle%20Hotel%2C%20Athens"
+        f"&qs=CAE4AA&ts={stay}&hl=en&gl=IT&curr=EUR"
+    )
+
+
+def test_google_hotels_stay_parameter_matches_a_real_url():
+    from app.providers.serpapi_hotels import google_hotels_stay_parameter
+
+    # Real Google Hotels URL: 2026-07-12 → 2026-07-14, 2 adults, INR.
+    assert google_hotels_stay_parameter(date(2026, 7, 12), date(2026, 7, 14), 2, "INR") == (
+        "CAEaIAoCGgASGhIUCgcI6g8QBxgMEgcI6g8QBxgOGAIyAggBKgkKBToDSU5SGgA"
+    )
+
+
+def test_hotels_single_match_keeps_a_point_quote():
+    payload = {
+        "properties": [
+            {
+                "name": "Only Hotel",
+                "type": "hotel",
+                "total_rate": {"extracted_lowest": 700},
+                "rate_per_night": {"extracted_lowest": 100},
+            }
+        ]
+    }
+
+    async def run():
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+        async with httpx.AsyncClient(transport=transport) as client:
+            from app.providers.serpapi_hotels import SerpApiHotelsProvider
+
+            provider = SerpApiHotelsProvider("key", client=client, cache=TTLCache(ttl_seconds=60))
+            return await provider.estimate(
+                destination=Destination(
+                    stable_id="athens-ath",
+                    name="Athens",
+                    country="Greece",
+                    airport="ATH",
+                    lat=37.98,
+                    lon=23.72,
+                ),
+                check_in=date(2027, 1, 18),
+                check_out=date(2027, 1, 25),
+                travelers=2,
+                nights=7,
+            )
+
+    quote = asyncio.run(run())
+
+    assert quote is not None
+    assert quote.total_max is None
+    assert quote.nightly_max is None
+    assert quote.quotes_count == 1
+
+
 def test_hotels_forwards_rating_and_free_cancellation_filters():
     captured: dict[str, str] = {}
     payload = {
