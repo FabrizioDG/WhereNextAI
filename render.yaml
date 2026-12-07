@@ -1,0 +1,61 @@
+# WhereNext AI on Render — free setup, two web services.
+#   wherenext-api  FastAPI (free plan, no disk: the database lives in Neon Postgres)
+#   wherenext-web  Next.js server that serves the UI and proxies /api/* to the API
+# Deploy: New > Blueprint, pick this repo, then fill the `sync: false` values when prompted.
+# Setup, free-tier limits, backups and alternatives: docs/DEPLOY_RENDER.md.
+
+services:
+  - type: web
+    name: wherenext-api
+    runtime: python
+    plan: free
+    region: frankfurt
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.15
+      - key: DATA_MODE
+        value: live
+      # Neon pooled connection string, e.g.
+      # postgresql://user:pass@ep-xxx-pooler.eu-central-1.aws.neon.tech/dbname?sslmode=require
+      - key: DATABASE_URL
+        sync: false
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: ADMIN_EMAIL
+        value: admin@wherenext.local
+      # Prompts on first creation only; change the password in the UI afterwards.
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SERPAPI_KEY
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: DEEPSEEK_BASE_URL
+        value: https://api.deepseek.com
+      - key: DEEPSEEK_MODEL
+        value: deepseek-flash
+
+  - type: web
+    name: wherenext-web
+    runtime: node
+    plan: free
+    region: frankfurt
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    startCommand: npm start -- -H 0.0.0.0 -p $PORT
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      # Baked into the Next.js /api rewrites at build time: redeploy the frontend after a
+      # backend rename or a change of this value.
+      - key: BACKEND_URL
+        fromService:
+          name: wherenext-api
+          type: web
+          envVarKey: RENDER_EXTERNAL_URL

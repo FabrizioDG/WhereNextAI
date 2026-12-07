@@ -23,22 +23,46 @@ class CacheEntry(Base):
     created_at: Mapped[int] = mapped_column(Integer)
 
 
-def resolve_database_url(url: str) -> str:
+POSTGRES_SCHEMES = ("postgres://", "postgresql://")
+
+
+def normalize_database_url(url: str) -> str:
+    """Neon and Render hand out libpq URLs; SQLAlchemy needs the psycopg 3 driver named."""
+    for scheme in POSTGRES_SCHEMES:
+        if url.startswith(scheme):
+            return f"postgresql+psycopg://{url[len(scheme) :]}"
+    return url
+
+
+def resolve_database_url(url: str | None) -> str:
     """Resolve relative SQLite paths against the project root, not the process cwd."""
+    if url is None:
+        directory = get_settings().data_dir
+        directory.mkdir(parents=True, exist_ok=True)
+        return f"sqlite:///{(directory / 'wherenext.db').as_posix()}"
     prefix = "sqlite:///./"
     if url.startswith(prefix):
         path = PROJECT_ROOT / url[len(prefix) :]
         path.parent.mkdir(parents=True, exist_ok=True)
         return f"sqlite:///{path.as_posix()}"
-    return url
+    return normalize_database_url(url)
 
 
 @lru_cache
 def get_engine():
     url = resolve_database_url(get_settings().database_url)
+    connect_args: dict[str, object] = {}
+    if url.startswith("sqlite"):
+        connect_args["check_same_thread"] = False
+    if url.startswith("postgresql+psycopg"):
+        # Neon's pooler runs PgBouncer in transaction mode: no session-level prepared
+        # statements, so psycopg must not prepare after N executions.
+        connect_args["prepare_threshold"] = None
     engine = create_engine(
         url,
-        connect_args={"check_same_thread": False} if url.startswith("sqlite") else {},
+        connect_args=connect_args,
+        # Neon suspends idle computes and drops their connections; check before use.
+        pool_pre_ping=True,
     )
     if url.startswith("sqlite"):
 

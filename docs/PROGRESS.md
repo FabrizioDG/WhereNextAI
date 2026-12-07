@@ -1,4 +1,4 @@
-﻿# Progress — WhereNext AI
+# Progress — WhereNext AI
 
 _Last updated: 2026-12-07 (last implemented slice: discovery moved from Google Travel Explore to
 date-specific Google Flights)._
@@ -13,7 +13,7 @@ date-specific Google Flights)._
 | Fixture mode | 17-city synthetic dataset with synthetic climate, cost ranges and search history; no keys, no provider calls |
 | Accounts | local SQLite accounts, scrypt hashes, HttpOnly session cookies, admin manages sign-ins; first admin from `ADMIN_EMAIL`/`ADMIN_PASSWORD` |
 | Costs | researched min–max ranges inside `destination_reports` (destination + travel year + month + prompt version), reused for 90 days (partial 30) |
-| Tests | **127 backend tests collected: 126 pass** (1 sandbox-blocked `tmp_path` case errors) |
+| Tests | **132 backend tests collected: 131 pass** (1 sandbox-blocked `tmp_path` case errors) |
 | Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
 | SerpApi usage | **202 / 250** searches in 2026-12 (`data/usage/serpapi.json`, after the hybrid live smokes) |
 | Next | P3 (deep research + chat) or the P4 evaluation suite; P2e is complete |
@@ -1029,3 +1029,41 @@ last successful build/smoke evidence is from P2.
    reusing `destination_reports` as the evidence store.
 5. **Quality**: run the production build and browser smoke in a normal shell; add the
    remaining fixture evaluation cases from `AGENTS.md` (target 20+, then 50).
+
+## Deployment artifacts (Render) — 2026-12-07 (superseded by the Neon entry below)
+
+- `render.yaml`: Blueprint with `wherenext-api` (python, `0.5c-512mb`, 1 GB disk at
+  `/var/data`, health check `/api/health`) and `wherenext-web` (node, free, `BACKEND_URL`
+  taken from the backend's `RENDER_EXTERNAL_URL`; Next.js proxies `/api/*`). Costs, limits,
+  backups and the no-disk/Postgres alternatives: [`DEPLOY_RENDER.md`](DEPLOY_RENDER.md).
+- New `DATA_DIR` setting (default `<repo>/data`): the usage counters and the default SQLite
+  path both follow it, so one mounted disk captures all mutable state. `DATABASE_URL` still wins
+  when set; the project `.env` keeps `sqlite:///./data/wherenext.db`.
+- Checks: 128 backend tests collected (127 pass; the pre-existing `tmp_path` case is
+  sandbox-blocked), `ruff`, `typecheck` and `lint` pass. `next build` still stops at
+  `spawn EPERM` in this sandbox, so the production build was not re-run here.
+- Not done: nothing was deployed to Render (no approval and no account); the Blueprint is verified
+  against the current Render documentation, not against a live service.
+
+## Deployment target: Neon Postgres + free Render — 2026-12-07
+
+Decided instead of the paid-disk variant: the target is a free Neon Postgres plus two free Render
+web services, so the deployment costs $0 for personal use.
+
+- `render.yaml` runs both services on `plan: free`, without a disk; `DATABASE_URL` is a
+  `sync: false` prompt for the Neon pooled connection string. `DATA_DIR` remains for local SQLite.
+- `backend/requirements.txt` adds `psycopg[binary]`. `app/db.py` normalizes `postgres://` and
+  `postgresql://` to `postgresql+psycopg://`, enables `pool_pre_ping` (Neon suspends idle computes
+  and drops their connections) and sets `prepare_threshold=None` (Neon's pooler is PgBouncer in
+  transaction mode).
+- No SQLite-specific SQL exists outside the optional WAL/foreign-key pragmas, so the same models run
+  on Postgres; verified by compiling every table with the postgresql dialect.
+- Tests: `test_database_urls.py` covers URL normalization and the Postgres DDL. 132 collected, 131
+  pass (one sandbox-blocked `tmp_path` case); `ruff` clean.
+- Trade-offs documented in [DEPLOY_RENDER.md](DEPLOY_RENDER.md): 1–2 minute cold start after idle,
+  750 shared Render instance hours/month, Neon free 100 CU-hours and 1 GB, and the file-backed
+  provider usage counters that reset on redeploy (the providers' own free quotas remain the hard
+  stop).
+- Not verified: no live Neon/Render deployment from this session (no account, no approval), so the
+  connection string, TLS and pooled-endpoint behaviour are checked against the vendor docs and the
+  driver's parameter parsing, not against a running database.

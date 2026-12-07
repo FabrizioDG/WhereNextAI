@@ -48,7 +48,11 @@ class Settings(BaseSettings):
     tavily_monthly_cap: int = 1000
     open_meteo_daily_request_cap: int = 10_000
 
-    database_url: str = "sqlite:///./data/wherenext.db"
+    # Mutable runtime files: the SQLite database (when DATABASE_URL is unset) and the usage
+    # counters. Point it at the mounted disk when deployed (for example /var/data on Render).
+    data_dir: Path = PROJECT_ROOT / "data"
+    # None means "sqlite:///<data_dir>/wherenext.db"; any SQLAlchemy URL wins when set.
+    database_url: str | None = None
 
     # Authentication. Sessions are opaque random tokens stored hashed in SQLite and
     # carried in an HttpOnly, SameSite=Lax cookie.

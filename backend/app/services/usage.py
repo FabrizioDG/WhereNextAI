@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 
-from app.config import PROJECT_ROOT
+from app.config import get_settings
 
 
 class PeriodicUsage:
@@ -70,7 +70,7 @@ class UsageService:
     """All local provider counters used by the header strip and quota checks."""
 
     def __init__(self, directory: Path | None = None) -> None:
-        base = directory or PROJECT_ROOT / "data" / "usage"
+        base = directory or get_settings().data_dir / "usage"
         self.directory = base
         self.serpapi = SerpApiUsage(base / "serpapi.json")
         self.tavily = MonthlyUsage(base / "tavily.json")

@@ -118,6 +118,18 @@ On the first backend start, if no administrator exists, the app creates one from
 startup warning). Sign in, use **Users** to create member accounts, and change the default
 password in **Account** before sharing access.
 
+## Deploy on Render (free)
+
+A [`render.yaml`](render.yaml) Blueprint runs the FastAPI backend and the Next.js frontend as two
+free Render web services; the database is a free [Neon](https://neon.tech) Postgres, so the
+accounts, sessions, search history, provider cache and destination reports survive Render's
+ephemeral filesystem. **$0/month** for personal use, at the price of a 1–2 minute cold start
+after idle (both Render and Neon sleep). Steps, limits, backups and troubleshooting:
+[docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md).
+
+SQLite remains the local default; the same code runs on Postgres through `DATABASE_URL` (psycopg 3
+is already in `backend/requirements.txt`, and `postgres://` URLs are normalized automatically).
+
 ## Enabling live mode
 
 1. Copy `.env.example` to `.env` in the project root and add your keys.
@@ -188,7 +200,8 @@ searches for the same destination/month/year tuple make **zero** Open-Meteo call
 | `DEEPSEEK_BASE_URL` | OpenAI-compatible base URL | `https://api.deepseek.com` |
 | `DEEPSEEK_MODEL` | Current model ID | `deepseek-flash` |
 | `GEOAPIFY_API_KEY` | Optional geocoding (P2b/P3) | empty |
-| `DATABASE_URL` | SQLite cache/database | `sqlite:///./data/wherenext.db` |
+| `DATABASE_URL` | SQLite cache/database or a Postgres URL (default: `<DATA_DIR>/wherenext.db`) | `sqlite:///./data/wherenext.db` |
+| `DATA_DIR` | Mutable runtime files: usage counters and the default SQLite location | `<repo>/data` |
 | `BACKEND_URL` | Frontend proxy target (`frontend/.env.local`) | `http://127.0.0.1:8000` |
 
 `DEEPSEEK_MODEL` defaults to `deepseek-flash`; the legacy `deepseek-chat` was retired on
@@ -334,7 +347,8 @@ docs/                plan, progress, verified provider contracts
 ```
 
 The browser calls the Next.js server, which rewrites `/api/*` to FastAPI. SQLite is created
-automatically at `data/wherenext.db` (relative paths resolve from the project root).
+automatically at `data/wherenext.db` (relative paths resolve from the project root); set
+`DATABASE_URL` to a Postgres URL to use Postgres instead (psycopg 3 is installed).
 
 Schema history lives in `backend/migrations` (Alembic). The app still creates missing tables on
 startup, and the migrations are written to be safe on such a database:
@@ -363,12 +377,12 @@ npm run lint
 npm run build
 ```
 
-Current results: **107 backend tests pass** (one pre-existing sandbox-blocked `tmp_path` case
-errors), `ruff`, `typecheck` and `lint` pass. `next build` compiles but its worker spawn is
-blocked by the current sandbox (`spawn EPERM`), so the production build and headless-browser
-smoke from earlier milestones were not re-run for this change. Auth, history, full-trip cost
-research and monthly climate were smoke-tested against a live uvicorn process and live
-Tavily/DeepSeek/Open-Meteo calls. Details in [docs/PROGRESS.md](docs/PROGRESS.md).
+Current results: **132 backend tests collected, 131 pass** (one pre-existing sandbox-blocked
+`tmp_path` case errors), `ruff`, `typecheck` and `lint` pass. `next build` compiles but its
+worker spawn is blocked by the current sandbox (`spawn EPERM`), so the production build and
+headless-browser smoke from earlier milestones were not re-run for this change. Auth, history,
+full-trip cost research and monthly climate were smoke-tested against a live uvicorn process
+and live Tavily/DeepSeek/Open-Meteo calls. Details in [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Provider and cost limits
 
@@ -425,6 +439,9 @@ Flight-provider alternatives to SerpApi, compared: [docs/FLIGHT_PROVIDER_OPTIONS
   coding harness). The strip shows that balance; DeepSeek token counts remain per-search
   diagnostics in the results, not a monthly counter. Open-Meteo quotas are weighted, while the
   strip counts HTTP requests and marks that figure approximate.
+- **Provider counters are file-backed**: on a host without a persistent disk (the free Render
+  deployment) the SerpApi/Tavily/Open-Meteo counters reset on every deploy, restart or wake-up,
+  so the strip can under-report. The providers' own free quotas are still the hard stop.
 - **Shortlist is 3**, not 5, to stay inside the per-run provider budget; there is no separate
   destination page yet (the 12-month climate strip lives on the cards).
 - **Hotel filters** are limited to what Google Hotels exposes: rating thresholds 3.5/4.0/4.5,
