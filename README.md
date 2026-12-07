@@ -129,6 +129,8 @@ after idle (both Render and Neon sleep). Steps, limits, backups and troubleshoot
 
 SQLite remains the local default; the same code runs on Postgres through `DATABASE_URL` (psycopg 3
 is already in `backend/requirements.txt`, and `postgres://` URLs are normalized automatically).
+Existing local data moves to Neon with `cd backend && python -m scripts.copy_to_postgres` (it
+prompts for the connection string).
 
 ## Enabling live mode
 
@@ -377,7 +379,7 @@ npm run lint
 npm run build
 ```
 
-Current results: **132 backend tests collected, 131 pass** (one pre-existing sandbox-blocked
+Current results: **133 backend tests collected, 132 pass** (one pre-existing sandbox-blocked
 `tmp_path` case errors), `ruff`, `typecheck` and `lint` pass. `next build` compiles but its
 worker spawn is blocked by the current sandbox (`spawn EPERM`), so the production build and
 headless-browser smoke from earlier milestones were not re-run for this change. Auth, history,

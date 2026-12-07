@@ -13,7 +13,7 @@ date-specific Google Flights)._
 | Fixture mode | 17-city synthetic dataset with synthetic climate, cost ranges and search history; no keys, no provider calls |
 | Accounts | local SQLite accounts, scrypt hashes, HttpOnly session cookies, admin manages sign-ins; first admin from `ADMIN_EMAIL`/`ADMIN_PASSWORD` |
 | Costs | researched min–max ranges inside `destination_reports` (destination + travel year + month + prompt version), reused for 90 days (partial 30) |
-| Tests | **132 backend tests collected: 131 pass** (1 sandbox-blocked `tmp_path` case errors) |
+| Tests | **133 backend tests collected: 132 pass** (1 sandbox-blocked `tmp_path` case errors) |
 | Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
 | SerpApi usage | **202 / 250** searches in 2026-12 (`data/usage/serpapi.json`, after the hybrid live smokes) |
 | Next | P3 (deep research + chat) or the P4 evaluation suite; P2e is complete |
@@ -1064,6 +1064,11 @@ web services, so the deployment costs $0 for personal use.
   750 shared Render instance hours/month, Neon free 100 CU-hours and 1 GB, and the file-backed
   provider usage counters that reset on redeploy (the providers' own free quotas remain the hard
   stop).
+- `backend/scripts/copy_to_postgres.py`: one-off SQLite → Postgres copy (schema creation, foreign-key
+  order, conflict-skip so it is idempotent, id-sequence repair, hidden prompt for the connection
+  string so the secret never lands in shell history). `tests/test_sqlite_copy.py` covers the
+  sqlite→sqlite path: ids and foreign keys preserved, no duplicates on a second run. 133 collected,
+  132 pass (same sandbox `tmp_path` error); `ruff` clean.
 - Not verified: no live Neon/Render deployment from this session (no account, no approval), so the
   connection string, TLS and pooled-endpoint behaviour are checked against the vendor docs and the
   driver's parameter parsing, not against a running database.

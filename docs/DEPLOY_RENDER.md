@@ -131,6 +131,16 @@ in Neon and survive restarts.
   cd backend
   DATABASE_URL="postgresql://...direct..." alembic upgrade head
   ```
+- **Copy your local SQLite data (one-off).** Stop the local backend, then from `backend/`:
+  ```bash
+  python -m scripts.copy_to_postgres
+  ```
+  It asks for the Neon connection string (hidden input; the *direct* endpoint is recommended, the
+  pooled one also works), creates the schema, copies users, sessions, search history, provider
+  cache and destination reports in foreign-key order, keeps rows already present on the target
+  (safe to re-run), resets the id sequences and prints per-table counts. The local
+  `data/wherenext.db` is only read. If the target already has a bootstrap admin, that account is
+  kept and the local one with the same email is skipped.
 - **Backups.** Use Neon: 6-hour instant restore and one manual snapshot on Free; `pg_dump` with
   the **direct** URL for a portable copy:
   ```bash
