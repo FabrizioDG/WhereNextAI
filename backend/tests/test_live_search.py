@@ -531,6 +531,38 @@ def test_live_search_researches_candidates_before_scoring():
     assert candidate.report.highlights[0].title == "Alfama walk"
 
 
+class FailingResearcher:
+    """A research pass that returns nothing usable: the candidate must stay honest."""
+
+    max_destinations = 10
+
+    async def research(self, destination, **kwargs) -> ResearchOutcome:
+        return ResearchOutcome(warning="Research provider down.")
+
+    async def estimate(self, destination, month, travel_year) -> CostResearchResult:
+        return CostResearchResult(warning="No stored destination research.")
+
+
+def test_failed_research_marks_the_candidate_provisional_and_drops_budget():
+    response = asyncio.run(
+        run_search(
+            build_request(),
+            live_settings(),
+            discovery=FakeDiscovery(build_candidate()),
+            climate=FakeClimate(),
+            researcher=FailingResearcher(),
+        )
+    )
+
+    candidate = response.candidates[0]
+    assert candidate.provisional is True
+    assert candidate.report is None
+    assert "budget" not in (candidate.component_scores or {})
+    # The curated tags still score interests: the researched fit is unknown, not zero.
+    assert candidate.interests_source == "curated"
+    assert any("Research provider down" in warning for warning in candidate.warnings)
+
+
 def test_research_budget_skips_candidates_and_says_so():
     second = build_candidate()
     second.destination = Destination(

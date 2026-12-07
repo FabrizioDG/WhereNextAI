@@ -36,6 +36,7 @@ Date = date
 SEARCHES_PER_DESTINATION = 2
 MAX_SNIPPETS_PER_QUERY = 6
 MAX_HIGHLIGHTS = 5
+MAX_INTERESTS = 12
 MAX_SOURCES = 10
 # A report with a missing mandatory range is refreshed sooner, so a gap gets another chance.
 PARTIAL_TTL_DAYS = 30
@@ -62,6 +63,17 @@ def _truncate(value: Any, info: ValidationInfo) -> Any:
     return value
 
 
+def _clamp_list(value: Any, limit: int) -> Any:
+    """Same rule for over-long lists: keep the first `limit` instead of rejecting the report.
+
+    The model routinely cites every snippet it was given, or returns a sixth highlight. Losing
+    the extras is cosmetic; failing validation throws away a whole destination's research.
+    """
+    if isinstance(value, list):
+        return value[:limit]
+    return value
+
+
 class ExtractedRange(BaseModel):
     min: float = Field(gt=0, le=100_000)
     max: float = Field(gt=0, le=100_000)
@@ -85,6 +97,11 @@ class ExtractedInterest(BaseModel):
     def _clamp(cls, value: Any, info: ValidationInfo) -> Any:
         return _truncate(value, info)
 
+    @field_validator("source_indexes", mode="before")
+    @classmethod
+    def _clamp_citations(cls, value: Any) -> Any:
+        return _clamp_list(value, 6)
+
 
 class ExtractedHighlight(BaseModel):
     kind: Literal["activity", "event", "food"]
@@ -98,6 +115,11 @@ class ExtractedHighlight(BaseModel):
     @classmethod
     def _clamp(cls, value: Any, info: ValidationInfo) -> Any:
         return _truncate(value, info)
+
+    @field_validator("source_indexes", mode="before")
+    @classmethod
+    def _clamp_citations(cls, value: Any) -> Any:
+        return _clamp_list(value, 4)
 
     @field_validator("date", mode="before")
     @classmethod
@@ -114,13 +136,13 @@ class ExtractedHighlight(BaseModel):
 
 
 class ExtractedReport(BaseModel):
-    """Strict shape returned by the LLM; anything else is rejected."""
+    """Shape returned by the LLM: bad values are rejected, cosmetic overflow is clamped."""
 
     daily: ExtractedRange | None = None
     lodging_nightly: ExtractedRange | None = None
     daily_basis: str | None = Field(default=None, max_length=_TEXT_LIMITS["daily_basis"])
     daily_detail: str | None = Field(default=None, max_length=_TEXT_LIMITS["daily_detail"])
-    interest_fit: list[ExtractedInterest] = Field(default_factory=list, max_length=12)
+    interest_fit: list[ExtractedInterest] = Field(default_factory=list, max_length=MAX_INTERESTS)
     highlights: list[ExtractedHighlight] = Field(default_factory=list, max_length=MAX_HIGHLIGHTS)
     confidence: Literal["low", "medium", "high"] = "low"
     source_indexes: list[int] = Field(default_factory=list, max_length=MAX_SOURCES)
@@ -130,6 +152,21 @@ class ExtractedReport(BaseModel):
     @classmethod
     def _clamp(cls, value: Any, info: ValidationInfo) -> Any:
         return _truncate(value, info)
+
+    @field_validator("source_indexes", mode="before")
+    @classmethod
+    def _clamp_citations(cls, value: Any) -> Any:
+        return _clamp_list(value, MAX_SOURCES)
+
+    @field_validator("interest_fit", mode="before")
+    @classmethod
+    def _clamp_interests(cls, value: Any) -> Any:
+        return _clamp_list(value, MAX_INTERESTS)
+
+    @field_validator("highlights", mode="before")
+    @classmethod
+    def _clamp_highlights(cls, value: Any) -> Any:
+        return _clamp_list(value, MAX_HIGHLIGHTS)
 
 
 SYSTEM_PROMPT = """You extract travel costs, interest evidence and highlights from web search
@@ -228,6 +265,16 @@ def _eur(amount: float, rate: float | None, low: float, high: float) -> float | 
 
 def _interest_key(value: str) -> str:
     return " ".join(value.casefold().split())
+
+
+def _web_snippet(snippets: list[Any], index: int) -> Any | None:
+    """Only http(s) URLs are ever rendered or stored as evidence."""
+    if not (1 <= index <= len(snippets)):
+        return None
+    snippet = snippets[index - 1]
+    if not str(getattr(snippet, "url", "")).startswith(("http://", "https://")):
+        return None
+    return snippet
 
 
 @dataclass
@@ -399,8 +446,8 @@ class LiveDestinationResearcher:
             if lodging_min is None or lodging_max is None or lodging_max < lodging_min:
                 lodging_min = lodging_max = None
 
-        # Prices without a supporting snippet are not evidence.
-        if not any(1 <= index <= len(snippets) for index in extracted.source_indexes):
+        # Prices without a supporting web snippet are not evidence.
+        if not any(_web_snippet(snippets, index) for index in extracted.source_indexes):
             daily_min = daily_max = lodging_min = lodging_max = None
             basis = detail = None
 
@@ -523,7 +570,11 @@ class LiveDestinationResearcher:
     ) -> list[ReportHighlight]:
         highlights: list[ReportHighlight] = []
         for item in extracted.highlights:
-            indexes = [index for index in item.source_indexes if 1 <= index <= len(snippets)]
+            indexes = [
+                index
+                for index in item.source_indexes
+                if _web_snippet(snippets, index) is not None
+            ]
             if not indexes:
                 continue
             if item.date is not None and not (window_start <= item.date <= window_end):
@@ -535,7 +586,7 @@ class LiveDestinationResearcher:
                     title=item.title,
                     summary=item.summary,
                     event_date=item.date,
-                    source_url=snippets[indexes[0] - 1].url,
+                    source_url=_web_snippet(snippets, indexes[0]).url,
                 )
             )
             if len(highlights) == MAX_HIGHLIGHTS:
@@ -546,21 +597,21 @@ class LiveDestinationResearcher:
         self, extracted: ExtractedReport, snippets: list[Any], fetched_at: datetime
     ) -> list[CostSource]:
         indexes = {
-            index for index in extracted.source_indexes if 1 <= index <= len(snippets)
+            index for index in extracted.source_indexes if _web_snippet(snippets, index)
         }
         for item in extracted.interest_fit:
             indexes.update(
-                index for index in item.source_indexes if 1 <= index <= len(snippets)
+                index for index in item.source_indexes if _web_snippet(snippets, index)
             )
         for item in extracted.highlights:
             indexes.update(
-                index for index in item.source_indexes if 1 <= index <= len(snippets)
+                index for index in item.source_indexes if _web_snippet(snippets, index)
             )
         sources: list[CostSource] = []
         seen: set[str] = set()
         for index in sorted(indexes)[:MAX_SOURCES]:
-            snippet = snippets[index - 1]
-            if snippet.url in seen:
+            snippet = _web_snippet(snippets, index)
+            if snippet is None or snippet.url in seen:
                 continue
             seen.add(snippet.url)
             sources.append(

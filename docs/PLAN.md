@@ -10,13 +10,12 @@ demand. It is not a booking platform and it does not sell tours.
 Success = a fresh clone runs in fixture mode with no keys, and live mode works with the
 user's own keys, while the UI always separates measured data, estimates and unknowns.
 
-**Status (2026-12-07): P0–P2, P2b (full-trip researched costs + climate preferences/series) and
-P2c (accounts, admin, search history) are implemented and verified live. P2d was cut down the
-same day to the Alembic baseline plus the evaluation fixtures: the Alembic baseline (revisions
-0001/0002) and its tests are implemented, the fixtures are still pending. P2e is in progress:
-A1 (schema), A2 (research pipeline, Tavily budget), A3 (budget and researched interests in the
-initial ranking, provisional flag) and A4 (sourced highlights in the popup) are done. Next is A5
-(dirty-evidence tests + docs). Deep research/chat remain P3.**
+**Status (2026-12-07): P0–P2, P2b (full-trip researched costs + climate preferences/series),
+P2c (accounts, admin, search history), P2d (reduced: Alembic + dirty-evidence cases) and P2e
+(destination research, budget/interests ranking, sourced popup) are implemented and verified.
+The next milestone is P3 (LangGraph deep research, SSE progress, bounded contextual chat); the
+broader evaluation suite from P4 (20–50 reproducible cases) is still open, and the dirty-evidence
+cases are covered as pytest tests rather than a separate harness.**
 
 ## Milestones
 
@@ -27,8 +26,8 @@ initial ranking, provisional flag) and A4 (sourced highlights in the popup) are 
 | **P2** ✅ | Flights/hotel confirmation for the shortlist, known-cost comparison, SQLite cache; the destination detail page is delivered as the card popup in P2e | Per-person round-trip costs are consistent and clearly marked complete/partial/unknown |
 | **P2b** ✅ | Full-trip cost research (Tavily + DeepSeek + ECB rates), stored and reused; 12-month climate series and preference-aware scoring | Estimates are ranges with sources and confidence; fixture mode works without keys; budget full scope with honest verdicts |
 | **P2c** ✅ | Local accounts, cookie sessions, admin user management, per-user search history with stored snapshots | Login required; admin CRUD; history reopen without provider calls and without leaking other users' entries |
-| **P2d** 🔶 | Reduced 2026-12-07: Alembic baseline (required by the P2e table) **done** (0001/0002); evaluation fixtures pending. Multi-room occupancy and the country-level cost prior dropped. | Migrations applied on fresh and existing DBs; dirty-evidence fixtures pass |
-| **P2e** | Per-destination Tavily research persisted in SQLite, LLM mapping of free-text interests onto that evidence, budget in the initial ranking, destination popup enriched with sourced activities/events/food | Every hard-filtered candidate carries sourced budget/interests or an explicit unknown; repeat searches make no provider calls |
+| **P2d** ✅ | Reduced 2026-12-07: Alembic baseline (0001/0002) and the dirty-evidence cases (events outside the travel window, unsourced prices, invalid citation indexes, prompt injection, stale reports) covered by tests. Multi-room occupancy and the country-level cost prior dropped. | Migrations applied on fresh and existing DBs; dirty-evidence cases pass |
+| **P2e** ✅ | Per-destination Tavily research persisted in SQLite, LLM mapping of free-text interests onto that evidence, budget in the initial ranking, destination popup enriched with sourced activities/events/food | Every hard-filtered candidate carries sourced budget/interests or an explicit unknown; repeat searches make no provider calls |
 | **P3** | LangGraph + Tavily deep research with SSE progress, citations and events; bounded contextual chat | Research report cites stored evidence; invalid citations are rejected; chat cannot spend freely |
 | **P4** | Evaluation suite (20–50 fixture cases), traces, failure handling, reproducible demo, deployment docs | Measured results published; known gaps documented; portfolio MVP complete |
 | **P5** (optional) | Watchlist, scheduled price snapshots, Telegram alerts, PostgreSQL | Only after P0–P4 are stable |
@@ -242,7 +241,7 @@ Kept, because P2e depends on them:
 
 ## P2e scope (proposed 2026-12-07, in progress)
 
-**Status 2026-12-07: A1–A4 done.** A1: Alembic baseline (revisions 0001 and 0002,
+**Status 2026-12-07: A1–A5 done; P2e complete.** A1: Alembic baseline (revisions 0001 and 0002,
 idempotent so `upgrade head` is safe on databases created by `create_all`), the
 `destination_reports` model and `DestinationReportStore`. A2: `services/destination_research.py`
 replaces the old cost researcher — two Tavily searches plus one strict DeepSeek extraction per
@@ -254,8 +253,9 @@ the selected scope vs the cap, deterministic penalty when over) and the `interes
 candidates with missing or partial research are `provisional` and lose ties; the budget weight
 slider is enabled. A4: the card popup (`destination-details.tsx`) shows per-interest evidence,
 dated activity/event/food highlights with source links, report freshness and partial-report
-warnings, for every researched card, not only the shortlist. Next: A5 (dirty-evidence tests and
-docs).
+warnings, for every researched card, not only the shortlist. A5: dirty-evidence coverage —
+implausible prices, non-web source links, prompt injection, unparseable dates, window boundaries,
+paraphrased interests and a failed research pass — all as pytest cases.
 
 **Why.** The 35% budget weight never applied to the initial ranking (costs existed only for the
 3 shortlisted destinations), and interests were matched against four curated tags per airport
