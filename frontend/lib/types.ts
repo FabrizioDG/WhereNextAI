@@ -24,8 +24,11 @@ export interface SearchRequest {
   travelers: number;
   budget_per_person_eur: number;
   budget_scope: BudgetScope;
+  include_hotels: boolean;
   hotel_preferences: HotelPreferences;
   max_flight_hours: number;
+  continent: string | null;
+  country: string | null;
   interests: string[];
   climate_preferences: string[];
   nationality?: string | null;
@@ -107,6 +110,7 @@ export interface CostEstimate {
 export interface Candidate {
   destination: Destination;
   flight: FlightOffer | null;
+  alternative_flight: FlightOffer | null;
   climate: ClimateSummary | null;
   cost: CostEstimate | null;
   shortlisted: boolean;
@@ -122,6 +126,7 @@ export interface SearchMeta {
   provider_calls_by_provider: Record<string, number>;
   serpapi_monthly_used: number | null;
   budget_scope: BudgetScope;
+  hotels_enabled: boolean;
   shortlist: string[];
   candidate_limit: number;
   discovery_mode: "explore" | "flights_curated" | "fixture" | null;
@@ -135,4 +140,74 @@ export interface SearchResponse {
   generated_at: string;
   candidates: Candidate[];
   meta: SearchMeta;
+}
+
+export interface Health {
+  status: "ok";
+  mode: DataMode;
+  version: string;
+  hotels_enabled: boolean;
+}
+
+export interface User {
+  id: number;
+  email: string;
+  display_name: string;
+  is_admin: boolean;
+  is_active: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface AdminUser extends User {
+  search_count: number;
+}
+
+export interface UserCreate {
+  email: string;
+  display_name: string;
+  password: string;
+  is_admin: boolean;
+}
+
+export interface UserUpdate {
+  display_name?: string;
+  password?: string;
+  is_admin?: boolean;
+  is_active?: boolean;
+}
+
+export interface ProfileUpdate {
+  display_name?: string;
+  current_password?: string;
+  new_password?: string;
+}
+
+export interface HistorySummary {
+  id: number;
+  created_at: string;
+  title: string;
+  origin_airports: string[];
+  earliest_departure: string;
+  latest_return: string;
+  duration_min: number;
+  duration_max: number;
+  travelers: number;
+  budget_per_person_eur: number;
+  budget_scope: BudgetScope;
+  mode: DataMode;
+  candidate_count: number;
+  shortlisted_count: number;
+}
+
+export interface HistoryDetail extends HistorySummary {
+  request: SearchRequest;
+  response: SearchResponse;
+}
+
+export interface HistoryPage {
+  items: HistorySummary[];
+  total: number;
+  limit: number;
+  offset: number;
 }

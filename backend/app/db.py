@@ -2,17 +2,15 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Iterator
 from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import Integer, String, Text, create_engine, delete, event
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 
 from app.config import PROJECT_ROOT, get_settings
-
-
-class Base(DeclarativeBase):
-    pass
+from app.models.base import Base
 
 
 class CacheEntry(Base):
@@ -48,6 +46,8 @@ def get_engine():
         def _sqlite_pragmas(dbapi_connection, _connection_record):
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA journal_mode=WAL")
+            # SQLite ignores foreign keys unless asked; user deletion must cascade.
+            cursor.execute("PRAGMA foreign_keys=ON")
             cursor.close()
 
     return engine
@@ -59,7 +59,16 @@ def get_session_factory() -> sessionmaker[Session]:
 
 
 def init_db() -> None:
+    # Imported for side effects: registering the auth and history tables on Base.metadata.
+    from app.models import orm  # noqa: F401
+
     Base.metadata.create_all(get_engine())
+
+
+def get_db() -> Iterator[Session]:
+    """FastAPI dependency that closes the session after each request."""
+    with get_session_factory()() as session:
+        yield session
 
 
 class SQLiteCache:

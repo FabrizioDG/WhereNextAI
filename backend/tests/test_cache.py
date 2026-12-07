@@ -158,6 +158,67 @@ def test_flights_without_options_returns_none():
     assert asyncio.run(run()) is None
 
 
+def test_flights_returns_cheapest_direct_alternative():
+    payload = {
+        "best_flights": [
+            {
+                "price": 308,
+                "flights": [
+                    {
+                        "duration": 90,
+                        "departure_airport": {"id": "MXP"},
+                        "arrival_airport": {"id": "FRA"},
+                    },
+                    {
+                        "duration": 120,
+                        "departure_airport": {"id": "FRA"},
+                        "arrival_airport": {"id": "ATH"},
+                    },
+                ],
+            },
+            {
+                "price": 400,
+                "flights": [
+                    {
+                        "duration": 145,
+                        "departure_airport": {"id": "MXP"},
+                        "arrival_airport": {"id": "ATH"},
+                    }
+                ],
+            },
+        ],
+        "other_flights": [],
+    }
+
+    async def run():
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+        async with httpx.AsyncClient(transport=transport) as client:
+            provider = SerpApiFlightsProvider("key", client=client, cache=TTLCache(ttl_seconds=60))
+            return await provider.confirm_options(
+                origins=["MXP"],
+                destination=Destination(
+                    stable_id="athens-ath",
+                    name="Athens",
+                    country="Greece",
+                    airport="ATH",
+                    lat=37.98,
+                    lon=23.72,
+                ),
+                departure_date=date(2027, 1, 18),
+                return_date=date(2027, 1, 25),
+                travelers=2,
+            )
+
+    cheapest, alternative = asyncio.run(run())
+
+    assert cheapest is not None and cheapest.price == 154
+    assert cheapest.stops == 1
+    assert alternative is not None
+    assert alternative.price == 200
+    assert alternative.stops == 0
+    assert any("cheapest direct" in limitation for limitation in alternative.limitations)
+
+
 def test_hotels_prefers_hotel_over_cheaper_rental():
     payload = json.loads(
         """

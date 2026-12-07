@@ -85,8 +85,8 @@ export function ShortlistTable({
                     {formatPrice(cost?.flight)}
                   </td>
                   <td className="px-3 py-3 text-right text-stone-300">
-                    {budgetScope === "flights" ? "—" : formatPrice(cost?.lodging)}
-                    {budgetScope !== "flights" && cost?.lodging_nightly != null ? (
+                    {formatPrice(cost?.lodging)}
+                    {cost?.lodging_nightly != null ? (
                       <p className="text-[10px] text-stone-600">
                         {formatPrice(cost.lodging_nightly)} / night
                       </p>
@@ -110,7 +110,7 @@ export function ShortlistTable({
       </div>
       <p className="border-t border-stone-800 px-4 py-2 text-[10px] leading-relaxed text-stone-600">
         {budgetScope === "flights"
-          ? "Budget total = confirmed round-trip flight per person. Lodging and daily spending are excluded."
+          ? "Budget total = confirmed round-trip flight per person. Lodging, when shown, is for information; daily spending is excluded."
           : "Known total = confirmed flight + one accommodation unit divided by travellers. Daily spending, taxes and checked bags are excluded; this is not a verified total."}
       </p>
     </section>

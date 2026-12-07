@@ -46,6 +46,10 @@ Source: https://serpapi.com/google-travel-explore-api
   supported way to express dates. Measured 2026-12-06: `month=6` and later return `400`
   "`month` must be within the next 6 months: December (12) to May (5)"; the app uses the
   current month + 5.
+- **Region behavior**: a request from MXP with no region parameter returned 67 destinations
+  concentrated in Europe/North Africa. Explore has an `arrival_area_id` parameter (kgmid), but
+  the app has no reliable kgmid lookup, so it filters results by country/continent and uses
+  bounded Flights lookups on a curated global list for non-European targets.
 
 ### Google Flights (`engine=google_flights`)
 

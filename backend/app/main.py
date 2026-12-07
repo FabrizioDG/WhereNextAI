@@ -5,9 +5,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.auth_routes import admin_router
+from app.api.auth_routes import router as auth_router
+from app.api.history import router as history_router
 from app.api.routes import router
 from app.config import get_settings
-from app.db import init_db
+from app.db import get_session_factory, init_db
+from app.services.auth import ensure_admin
 
 settings = get_settings()
 
@@ -15,6 +19,8 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    with get_session_factory()() as session:
+        ensure_admin(session, settings)
     yield
 
 
@@ -26,3 +32,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(router)
+app.include_router(auth_router)
+app.include_router(admin_router)
+app.include_router(history_router)

@@ -73,12 +73,14 @@ class FakeFlights:
 
     async def confirm(self, **kwargs) -> FlightOffer:
         self.calls += 1
-        departure = date.today() + timedelta(days=30)
+        departure = kwargs.get("departure_date", date.today() + timedelta(days=30))
+        return_date = kwargs.get("return_date", departure + timedelta(days=7))
+        destination = kwargs.get("destination")
         return FlightOffer(
             origin="MXP",
-            destination="ATH",
+            destination=destination.airport if destination else "ATH",
             departure_date=departure,
-            return_date=departure + timedelta(days=7),
+            return_date=return_date,
             duration_minutes=150,
             stops=0,
             price=120,
@@ -112,7 +114,9 @@ def test_shortlist_builds_per_person_known_costs_and_budget_verdict():
     request = build_request(budget_per_person_eur=500)
 
     result = asyncio.run(
-        enrich_shortlist([candidate], request, FakeFlights(), FakeHotels(), size=3)
+        enrich_shortlist(
+            [candidate], request, FakeFlights(), FakeHotels(), size=3, include_hotels=True
+        )
     )
 
     assert result.flights_calls == 1
@@ -136,7 +140,9 @@ def test_over_budget_total_is_removed_from_shortlist():
     request = build_request(budget_per_person_eur=200)
 
     result = asyncio.run(
-        enrich_shortlist([candidate], request, FakeFlights(), FakeHotels(), size=3)
+        enrich_shortlist(
+            [candidate], request, FakeFlights(), FakeHotels(), size=3, include_hotels=True
+        )
     )
 
     assert candidate.cost is not None and candidate.cost.total_min == 270
@@ -146,7 +152,7 @@ def test_over_budget_total_is_removed_from_shortlist():
     assert any("removed from the shortlist" in warning for warning in result.warnings)
 
 
-def test_flights_only_budget_skips_lodging_and_uses_flight_fare():
+def test_flights_only_budget_without_hotel_search_skips_lodging():
     class TrackingHotels(FakeHotels):
         summary_calls = 0
 
@@ -169,6 +175,41 @@ def test_flights_only_budget_skips_lodging_and_uses_flight_fare():
     assert candidate.cost.total_min == 120
     assert candidate.budget_verdict == "within"
     assert candidate.shortlisted is True
+    assert any("not requested" in warning for warning in result.warnings)
+
+
+def test_flights_only_budget_still_fetches_lodging_when_requested():
+    hotels = FakeHotels()
+    candidate = build_candidate()
+    request = build_request(budget_per_person_eur=150, budget_scope="flights")
+
+    result = asyncio.run(
+        enrich_shortlist(
+            [candidate], request, FakeFlights(), hotels, size=3, include_hotels=True
+        )
+    )
+
+    assert hotels.calls == 1
+    assert candidate.cost is not None
+    assert candidate.cost.lodging == 150  # shown for information, not in the budget
+    assert candidate.cost.total_min == 120
+    assert candidate.budget_verdict == "within"  # budget compares the flight only
+    assert any("estimated for information" in warning for warning in result.warnings)
+
+
+def test_lodging_scope_without_hotel_search_keeps_unknown_total():
+    candidate = build_candidate()
+    request = build_request(budget_per_person_eur=500)
+
+    result = asyncio.run(
+        enrich_shortlist([candidate], request, FakeFlights(), FakeHotels(), size=3)
+    )
+
+    assert candidate.cost is not None
+    assert candidate.cost.lodging is None
+    assert candidate.cost.total_min is None
+    assert candidate.budget_verdict == "unknown"
+    assert any("include_hotels=false" in warning for warning in result.warnings)
 
 
 def test_confirmed_flight_above_budget_is_removed():
@@ -194,7 +235,11 @@ def test_missing_hotel_keeps_unknown_total():
     candidate = build_candidate()
     request = build_request(budget_per_person_eur=500)
 
-    asyncio.run(enrich_shortlist([candidate], request, FakeFlights(), NoHotels(), size=3))
+    asyncio.run(
+        enrich_shortlist(
+            [candidate], request, FakeFlights(), NoHotels(), size=3, include_hotels=True
+        )
+    )
 
     assert candidate.cost is not None
     assert candidate.cost.lodging is None
@@ -202,6 +247,31 @@ def test_missing_hotel_keeps_unknown_total():
     assert candidate.cost.completeness == "unknown"
     assert candidate.budget_verdict == "unknown"
     assert any("No accommodation estimate" in warning for warning in candidate.warnings)
+
+
+def test_disabled_hotels_keep_flight_cost_and_unknown_total():
+    candidate = build_candidate()
+    request = build_request(budget_per_person_eur=500)
+
+    result = asyncio.run(
+        enrich_shortlist(
+            [candidate], request, FakeFlights(), None, size=3, include_hotels=True
+        )
+    )
+
+    assert result.hotels_calls == 0
+    assert candidate.cost is not None
+    assert candidate.cost.flight == 120
+    assert candidate.cost.lodging is None
+    assert candidate.cost.total_min is None
+    assert candidate.cost.completeness == "unknown"
+    assert candidate.budget_verdict == "unknown"
+    assert candidate.shortlisted is True
+    assert any("HOTEL_ESTIMATES_ENABLED=false" in warning for warning in result.warnings)
+    assert any(
+        "no estimate is available" in assumption
+        for assumption in candidate.cost.assumptions
+    )
 
 
 def test_shortlist_does_not_exceed_size_or_use_candidates_without_price():
@@ -256,8 +326,8 @@ def test_live_search_attaches_shortlist_cost_and_meta():
     candidate = build_candidate()
     response = asyncio.run(
         run_search(
-            build_request(budget_per_person_eur=500),
-            Settings(data_mode="live", serpapi_key="test"),
+            build_request(budget_per_person_eur=500, include_hotels=True),
+            Settings(data_mode="live", serpapi_key="test", hotel_estimates_enabled=True),
             discovery=FakeDiscovery(candidate),
             climate=FakeClimate(),
             flights=FakeFlights(),
@@ -276,3 +346,43 @@ def test_live_search_attaches_shortlist_cost_and_meta():
     assert response.candidates[0].cost.total_min == 270
     assert response.meta.budget_scope == "flights_and_lodging"
     assert response.candidates[0].budget_verdict == "within"
+
+
+class ExplodingDiscovery:
+    name = "unused_discovery"
+
+    async def search(self, request: SearchRequest) -> ProviderResult:
+        raise AssertionError("Explore must not be called for a targeted non-European scope")
+
+
+class TrackingFlights(FakeFlights):
+    def __init__(self) -> None:
+        self.calls = 0
+
+
+def test_non_european_country_uses_curated_flights():
+    from app.config import Settings
+    from app.services.discovery import run_search
+
+    flights = TrackingFlights()
+    response = asyncio.run(
+        run_search(
+            build_request(
+                budget_per_person_eur=500,
+                country="Japan",
+                earliest_departure=(date.today() + timedelta(days=40)).isoformat(),
+                latest_return=(date.today() + timedelta(days=70)).isoformat(),
+            ),
+            Settings(data_mode="live", serpapi_key="test", hotel_estimates_enabled=True),
+            discovery=ExplodingDiscovery(),
+            climate=FakeClimate(),
+            flights=flights,
+            hotels=FakeHotels(),
+        )
+    )
+
+    assert response.meta.discovery_mode == "flights_curated"
+    assert {candidate.destination.country for candidate in response.candidates} == {"Japan"}
+    assert response.meta.shortlist
+    assert flights.calls == 2  # Tokyo + Osaka
+    assert any("selected continent/country" in warning for warning in response.meta.warnings)

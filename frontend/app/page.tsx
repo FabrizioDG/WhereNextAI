@@ -1,5 +1,8 @@
+import { redirect } from "next/navigation";
+
 import { DiscoveryPanel } from "@/components/discovery-panel";
-import type { SearchDefaults } from "@/lib/types";
+import { fetchHistoryDetail } from "@/lib/server-api";
+import type { HistoryDetail, SearchDefaults, SearchRequest } from "@/lib/types";
 
 // Default dates are relative to the request, not the build.
 export const dynamic = "force-dynamic";
@@ -17,40 +20,60 @@ function addDays(date: Date, days: number): Date {
   return next;
 }
 
-export default function HomePage() {
-  const today = new Date();
-  const defaults: SearchDefaults = {
-    origins: "MXP, LIN, BGY",
-    earliest_departure: isoDate(addDays(today, 30)),
-    latest_return: isoDate(addDays(today, 75)),
-    duration_min: 3,
-    duration_max: 7,
-    travelers: 2,
-    budget: 650,
-    budget_scope: "flights_and_lodging",
-    max_flight_hours: 5,
-    interests: "food, culture",
+function defaultsFromRequest(request: SearchRequest): SearchDefaults {
+  return {
+    origins: request.origin_airports.join(", "),
+    earliest_departure: request.earliest_departure,
+    latest_return: request.latest_return,
+    duration_min: request.duration_min,
+    duration_max: request.duration_max,
+    travelers: request.travelers,
+    budget: request.budget_per_person_eur,
+    budget_scope: request.budget_scope,
+    max_flight_hours: request.max_flight_hours,
+    interests: request.interests.join(", "),
   };
+}
+
+export default async function HomePage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const params = await searchParams;
+  const rawHistory = params.history;
+  const historyId = typeof rawHistory === "string" ? Number(rawHistory) : Number.NaN;
+
+  let snapshot: HistoryDetail | null = null;
+  if (Number.isInteger(historyId) && historyId > 0) {
+    const result = await fetchHistoryDetail(historyId);
+    if (result === "unauthorized") {
+      redirect("/login");
+    }
+    if (result === "missing") {
+      redirect("/history");
+    }
+    snapshot = result;
+  }
+
+  const today = new Date();
+  const defaults: SearchDefaults = snapshot
+    ? defaultsFromRequest(snapshot.request)
+    : {
+        origins: "MXP, LIN, BGY",
+        earliest_departure: isoDate(addDays(today, 30)),
+        latest_return: isoDate(addDays(today, 75)),
+        duration_min: 3,
+        duration_max: 7,
+        travelers: 2,
+        budget: 650,
+        budget_scope: "flights",
+        max_flight_hours: 5,
+        interests: "food, culture",
+      };
 
   return (
     <main className="min-h-screen">
-      <header className="border-b border-stone-800/80">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
-          <div className="flex items-center gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-400 text-sm font-bold text-stone-950">
-              WN
-            </span>
-            <div>
-              <p className="text-sm font-semibold tracking-wide">WhereNext AI</p>
-              <p className="text-xs text-stone-500">Travel discovery, not booking</p>
-            </div>
-          </div>
-          <p className="hidden text-xs text-stone-600 sm:block">
-            Live exploration · evidence over guesses
-          </p>
-        </div>
-      </header>
-
       <section className="mx-auto max-w-6xl px-6 pb-8 pt-12">
         <p className="text-xs font-medium uppercase tracking-[0.25em] text-emerald-400">
           From your airport, outward
@@ -65,7 +88,15 @@ export default function HomePage() {
         </p>
       </section>
 
-      <DiscoveryPanel defaults={defaults} />
+      <DiscoveryPanel
+        key={snapshot ? `history-${snapshot.id}` : "new-search"}
+        defaults={defaults}
+        initialRequest={snapshot?.request ?? null}
+        initialResponse={snapshot?.response ?? null}
+        initialSnapshot={
+          snapshot ? { id: snapshot.id, created_at: snapshot.created_at } : null
+        }
+      />
 
       <footer className="mx-auto mt-16 max-w-6xl border-t border-stone-800/80 px-6 py-8 text-xs text-stone-600">
         <p>

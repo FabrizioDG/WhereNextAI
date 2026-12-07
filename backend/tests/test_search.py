@@ -10,7 +10,24 @@ def test_health_reports_fixture_mode(client):
     response = client.get("/api/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "mode": "fixture", "version": "0.1.0"}
+    assert response.json() == {
+        "status": "ok",
+        "mode": "fixture",
+        "version": "0.1.0",
+        "hotels_enabled": True,
+    }
+
+
+def test_health_exposes_hotel_kill_switch(client):
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        data_mode="fixture", hotel_estimates_enabled=False
+    )
+    try:
+        response = client.get("/api/health")
+    finally:
+        app.dependency_overrides.pop(get_settings, None)
+
+    assert response.json()["hotels_enabled"] is False
 
 
 def test_search_returns_complete_fixture_candidates(client, search_payload):
@@ -59,6 +76,37 @@ def test_search_filters_long_flights_and_keeps_unknown_flight_data(client, searc
     kotor = next(c for c in body["candidates"] if c["destination"]["stable_id"] == "kotor-me")
     assert kotor["flight"] is None
     assert any("unknown" in warning for warning in kotor["warnings"])
+
+
+def test_search_filters_by_continent(client, search_payload):
+    search_payload["continent"] = "Asia"
+
+    response = client.post("/api/search", json=search_payload)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["candidates"]
+    assert all(
+        candidate["destination"]["country"] in {"Turkiye", "Georgia"}
+        for candidate in body["candidates"]
+    )
+
+
+def test_search_rejects_country_outside_continent(client, search_payload):
+    search_payload["continent"] = "Europe"
+    search_payload["country"] = "Japan"
+
+    response = client.post("/api/search", json=search_payload)
+
+    assert response.status_code == 422
+
+
+def test_search_rejects_unknown_country(client, search_payload):
+    search_payload["country"] = "Atlantis"
+
+    response = client.post("/api/search", json=search_payload)
+
+    assert response.status_code == 422
 
 
 def test_search_filters_flights_over_budget(client, search_payload):

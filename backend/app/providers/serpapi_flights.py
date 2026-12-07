@@ -15,6 +15,10 @@ FLIGHTS_CACHE = TTLCache(ttl_seconds=FLIGHTS_CACHE_TTL)
 MAX_ADULTS = 9
 
 
+def _stops(option: dict[str, Any]) -> int:
+    return max(0, len(option.get("flights") or []) - 1)
+
+
 class SerpApiFlightsProvider:
     """Confirms a round-trip fare for a destination and sample dates with Google Flights."""
 
@@ -41,6 +45,25 @@ class SerpApiFlightsProvider:
         return_date: date,
         travelers: int,
     ) -> FlightOffer | None:
+        cheapest, _ = await self.confirm_options(
+            origins=origins,
+            destination=destination,
+            departure_date=departure_date,
+            return_date=return_date,
+            travelers=travelers,
+        )
+        return cheapest
+
+    async def confirm_options(
+        self,
+        *,
+        origins: list[str],
+        destination: Destination,
+        departure_date: date,
+        return_date: date,
+        travelers: int,
+    ) -> tuple[FlightOffer | None, FlightOffer | None]:
+        """Return (cheapest overall, cheapest direct/fewest-stops alternative)."""
         party = min(travelers, MAX_ADULTS)
         params = {
             "engine": "google_flights",
@@ -66,26 +89,68 @@ class SerpApiFlightsProvider:
             if option.get("price") is not None and option.get("flights")
         ]
         if not options:
-            return None
+            return None, None
 
-        best = min(options, key=lambda option: float(option["price"]))
-        legs = best["flights"]
-        duration = sum(int(leg.get("duration") or 0) for leg in legs)
-        stops = max(0, len(legs) - 1)
-        price = round(float(best["price"]) / party, 2)
+        cheapest_option = min(options, key=lambda option: float(option["price"]))
+        direct = [option for option in options if _stops(option) == 0]
+        if direct:
+            alternative_option = min(direct, key=lambda option: float(option["price"]))
+            alternative_note = "Alternative: cheapest direct option."
+        else:
+            fewest = min(_stops(option) for option in options)
+            alternative_option = min(
+                (option for option in options if _stops(option) == fewest),
+                key=lambda option: float(option["price"]),
+            )
+            alternative_note = (
+                f"Alternative: cheapest option with {fewest} stop(s); "
+                "no direct option was returned."
+            )
 
-        metadata = data.get("search_metadata") or {}
-        link = metadata.get("google_flights_url")
-        source_url = link if isinstance(link, str) and link.startswith("https://") else None
+        source_url = self._source_url(data)
+        cheapest = self._offer(
+            cheapest_option,
+            origins=origins,
+            destination=destination,
+            departure_date=departure_date,
+            return_date=return_date,
+            party=party,
+            source_url=source_url,
+        )
+        alternative = None
+        if alternative_option is not cheapest_option:
+            alternative = self._offer(
+                alternative_option,
+                origins=origins,
+                destination=destination,
+                departure_date=departure_date,
+                return_date=return_date,
+                party=party,
+                source_url=source_url,
+            )
+            alternative.limitations.append(alternative_note)
+        return cheapest, alternative
 
+    def _offer(
+        self,
+        option: dict[str, Any],
+        *,
+        origins: list[str],
+        destination: Destination,
+        departure_date: date,
+        return_date: date,
+        party: int,
+        source_url: str | None,
+    ) -> FlightOffer:
+        legs = option["flights"]
         return FlightOffer(
             origin=", ".join(origins),
             destination=destination.airport,
             departure_date=departure_date,
             return_date=return_date,
-            duration_minutes=duration,
-            stops=stops,
-            price=price,
+            duration_minutes=sum(int(leg.get("duration") or 0) for leg in legs),
+            stops=_stops(option),
+            price=round(float(option["price"]) / party, 2),
             currency="EUR",
             price_basis="round_trip_per_person",
             party_size=party,
@@ -99,6 +164,11 @@ class SerpApiFlightsProvider:
                 "Taxes, fees, bags and fare conditions depend on the selected fare.",
             ],
         )
+
+    def _source_url(self, data: dict[str, Any]) -> str | None:
+        metadata = data.get("search_metadata") or {}
+        link = metadata.get("google_flights_url")
+        return link if isinstance(link, str) and link.startswith("https://") else None
 
     async def _fetch(self, params: dict[str, Any]) -> dict[str, Any]:
         key = cache_key("serpapi_flights_v1", params)

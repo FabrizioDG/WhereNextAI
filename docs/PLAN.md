@@ -10,9 +10,10 @@ demand. It is not a booking platform and it does not sell tours.
 Success = a fresh clone runs in fixture mode with no keys, and live mode works with the
 user's own keys, while the UI always separates measured data, estimates and unknowns.
 
-**Status (2026-12-06): P0, P1 and the P2 core are implemented and verified live, including
-selectable budget scopes and hotel filters. P2 detail pages/charts and the Tavily-based daily
-spending scope remain.**
+**Status (2026-12-07): P0, P1 and the P2 core are implemented and verified live, including
+selectable budget scopes, hotel filters, destination targeting and flight alternatives.
+P2c adds local accounts, admin sign-in management and per-user search history. P2 detail
+pages/charts and the Tavily-based daily spending scope remain.**
 
 ## Milestones
 
@@ -21,6 +22,7 @@ spending scope remain.**
 | **P0** ✅ | Provider contract spike, repo scaffold, fixture dataset, Pydantic schemas, README, one UI→API round trip | Fixture search returns schema-valid candidates in the browser; backend tests, lint, typecheck and build pass |
 | **P1** ✅ | SerpApi Explore discovery + Open-Meteo climate, deterministic ranking, result cards, MapLibre map, local weight sliders | Live search works with the user's keys; filters and scoring are deterministic and tested; all missing data labelled |
 | **P2** 🔶 | Flights/hotel confirmation for the shortlist, known-cost comparison, SQLite cache; destination detail page/charts still open | Per-person round-trip costs are consistent and clearly marked complete/partial/unknown |
+| **P2c** ✅ | Local accounts, cookie sessions, admin user management, per-user search history with stored snapshots | Login required; admin CRUD; history reopen without provider calls and without leaking other users' entries |
 | **P3** | LangGraph + Tavily deep research with SSE progress, citations and events; bounded contextual chat | Research report cites stored evidence; invalid citations are rejected; chat cannot spend freely |
 | **P4** | Evaluation suite (20–50 fixture cases), traces, failure handling, reproducible demo, deployment docs | Measured results published; known gaps documented; portfolio MVP complete |
 | **P5** (optional) | Watchlist, scheduled price snapshots, Telegram alerts, PostgreSQL | Only after P0–P4 are stable |
@@ -54,9 +56,12 @@ spending scope remain.**
    destination is enough.
 2. **Google Hotels** estimate per shortlisted destination, for the requested occupancy and
    the sample dates, using `total_rate`; hotels only by default, with optional rating
-   (3.5/4.0/4.5), free cancellation and vacation-rental inclusion.
-3. **Selectable budget scope**: `flights` (flight fare only, no hotel call) or
-   `flights_and_lodging` (flight + one lodging unit). Flights above the budget are filtered
+   (3.5/4.0/4.5), free cancellation and vacation-rental inclusion. Lodging is fetched only
+   when the search asks for it (`include_hotels`, UI checkbox, default off) and the operator
+   allows it (`HOTEL_ESTIMATES_ENABLED`, a kill-switch defaulting to true).
+3. **Two independent controls**: `include_hotels` decides whether lodging is searched at all;
+   `budget_scope` decides what the cap is compared with (`flights` = confirmed flight only,
+   `flights_and_lodging` = flight + one lodging unit). Flights above the budget are filtered
    at discovery; over-budget totals are removed from the shortlist.
 4. **Comparison table** and shortlist cards with flight/lodging/known total, freshness and a
    scope-aware `within`/`over`/`unknown` budget verdict. Daily living spending stays outside
@@ -64,10 +69,14 @@ spending scope remain.**
 5. **Persistent SQLite cache** for climate summaries (180 days), Explore (1h), Flights (1h)
    and Hotels (6h); repeated searches and restarts reuse stored provider responses.
 6. **Budget guard allocation**: shortlist size is reduced when the remaining per-run call
-   budget cannot cover one/two calls per destination (flights-only needs fewer calls).
-7. **Tests**: 46 backend tests including SQLite cache reuse across provider instances,
-   Flights/Hotels parsing, budget scopes, hotel filters, cost arithmetic and shortlist
-   integration.
+   budget cannot cover one/two calls per destination (a hotel search is reserved only when
+   `include_hotels` is true and the server allows it).
+7. **Destination targeting**: optional continent/country; non-European targets use bounded
+   Google Flights lookups on a global curated list because Explore is Europe-heavy.
+8. **Flight alternatives**: cheapest overall plus cheapest direct/fewest-stops itinerary.
+9. **Tests**: 56 backend tests including SQLite cache reuse across provider instances,
+   Flights/Hotels parsing, hotel toggles, budget scopes, hotel filters, destination targeting,
+   cost arithmetic and shortlist integration.
 
 ### P2 remaining
 
@@ -77,7 +86,9 @@ spending scope remain.**
    travel month through Tavily, then compare flight + lodging + daily spending × nights.
    Only after cited evidence exists can the app claim a complete trip budget.
 3. Occupancy edge cases (multiple rooms, children) and taxes-included hotel rates.
-4. Alembic migrations instead of `create_all` when the schema evolves beyond the cache table.
+4. Expand the global curated list or find a provider that supports region discovery without
+   relying on a finite airport list.
+5. Alembic migrations instead of `create_all` when the schema evolves beyond the cache table.
 
 ## Architecture decisions
 
@@ -142,6 +153,31 @@ Verified contracts and measured live behavior are in [PROVIDERS.md](PROVIDERS.md
 6. **Research quality**: web evidence can be stale, contradictory or malicious; citation
    validation and untrusted-content handling are mandatory in P3.
 
+## P2c scope (implemented 2026-12-07)
+
+1. **Local accounts** in SQLite: email, display name, active flag, admin flag, scrypt password
+   hash (`hashlib.scrypt`, per-user salt), optional self-service profile/password edit.
+2. **Sessions**: 256-bit random token, SHA-256 hash at rest, HttpOnly + SameSite=Lax cookie,
+   7-day TTL, revoked on logout, admin reset and account disable. Every request re-reads the
+   account, so disabling takes effect immediately.
+3. **Admin**: first admin bootstrapped from `ADMIN_EMAIL`/`ADMIN_PASSWORD` only when no admin
+   exists; list/create/edit/delete accounts; per-user search count; self-lockout and last-admin
+   protections; generic login errors and an in-process failure throttle.
+4. **Search history**: `POST /api/search` requires a session. The request and the full rendered
+   response are stored per user (100-entry cap, oldest pruned). List, detail and delete are
+   user-scoped; reopening renders the stored snapshot with a "not refreshed" banner and makes
+   no provider calls.
+5. **UI**: `/login`, `/account`, `/history`, `/admin/users`, plus a header, auth gate and
+   snapshot banner on the main page.
+6. **Deliberate deferrals**: no email/invitations, no password-reset email, no roles beyond
+   admin/member, no CSRF token (same-origin JSON + SameSite=Lax), no per-user provider quotas
+   yet. The monthly SerpApi cap remains global.
+
+**Acceptance.** In fixture mode a fresh clone boots with the bootstrap admin; the admin creates
+a member; each account sees only its own history; reopening a snapshot reproduces the stored
+results; disabling an account blocks its open session; `ruff`, `pytest`, `typecheck` and `lint`
+pass (the sandboxed `next build` remains blocked by `spawn EPERM`).
+
 ## Next slice (P2b proposal)
 
 1. Destination detail pages with monthly climate series and Recharts charts.
@@ -151,3 +187,32 @@ Verified contracts and measured live behavior are in [PROVIDERS.md](PROVIDERS.md
 4. Alembic migration baseline for the SQLite schema.
 5. Evaluation fixtures for price freshness, stale cache, missing hotel, over-budget and
    round-trip arithmetic.
+
+## Deferred improvement — adaptive destination profiling (after P0–P4)
+
+**Problem.** Non-European discovery currently relies on a fixed curated list of 46 airports.
+That keeps provider calls bounded and predictable, but the coverage is arbitrary: countries
+without a curated airport can never appear, and the list does not reflect what the user
+actually wants to see.
+
+**Idea.** Add an optional user profile and let the user pick preferred destinations/regions
+(e.g. "Japan or South Korea", "nature and food", "avoid long layovers"). Use the LLM to
+propose an adaptive set of countries/cities across the selected continents instead of reading
+from a hard-coded list, then validate every proposal against the flight/hotel providers before
+showing it. The profile could also learn from saved searches and shortlists over time.
+
+**Why deferred.** It depends on the P3 LLM/research pipeline, needs explicit consent and a
+privacy story for stored preferences, and risks inventing destinations or exploding provider
+costs. It should be designed only after the P0–P4 core flow, evaluations and cost controls are
+stable.
+
+**Guardrails when this is picked up.**
+
+- Preferences are explicit and editable; the user can always clear them.
+- The LLM proposes candidates, but only provider-validated destinations with real fares are
+  shown; no invented places or prices.
+- Proposals are bounded (max N countries/cities per run) and cached; each candidate must pass
+  the existing hard filters and budget scope.
+- Store the minimum profile data needed, keep it local by default, and document retention.
+- Evaluate adaptive selection against the curated list on coverage, cost and relevance; keep
+  the fixed list as a fallback.

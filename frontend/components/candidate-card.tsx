@@ -117,6 +117,17 @@ export function CandidateCard({
         </div>
       </div>
 
+      {candidate.alternative_flight ? (
+        <div className="mt-2 rounded-lg border border-stone-800 bg-stone-950/50 px-3 py-2 text-[10px] leading-relaxed text-stone-400">
+          <span className="font-medium text-stone-300">
+            {candidate.alternative_flight.stops === 0 ? "Direct option" : "Fewer-stops option"}:
+          </span>{" "}
+          {formatPrice(candidate.alternative_flight.price)} pp ·{" "}
+          {formatDuration(candidate.alternative_flight.duration_minutes)} ·{" "}
+          {formatStops(candidate.alternative_flight.stops)}
+        </div>
+      ) : null}
+
       {cost ? (
         <div className="mt-3 rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-3">
           <div className="flex items-baseline justify-between gap-3">
@@ -129,10 +140,12 @@ export function CandidateCard({
           </div>
           <p className="mt-1 text-[10px] leading-relaxed text-stone-500">
             flight {formatPrice(cost.flight)}
-            {budgetScope === "flights"
-              ? " · lodging excluded from this budget"
-              : cost.lodging !== null
-                ? ` + ${cost.nights ?? "?"} nights lodging ${formatPrice(cost.lodging)}`
+            {cost.lodging !== null
+              ? ` + ${cost.nights ?? "?"} nights lodging ${formatPrice(cost.lodging)}${
+                  budgetScope === "flights" ? " (not in budget)" : ""
+                }`
+              : budgetScope === "flights"
+                ? " · lodging not included"
                 : " + lodging unavailable"}
           </p>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">

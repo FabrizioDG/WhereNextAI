@@ -1,12 +1,15 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import Link from "next/link";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 import { CandidateCard } from "@/components/candidate-card";
 import { ShortlistTable } from "@/components/shortlist-table";
 import { DEFAULT_WEIGHTS, WeightControls } from "@/components/weight-controls";
-import { searchDestinations } from "@/lib/api";
+import { getHealth, searchDestinations } from "@/lib/api";
+import { CONTINENTS, countriesForContinent, type Continent } from "@/lib/countries";
+import { formatDateTime } from "@/lib/format";
 import { rankCandidates } from "@/lib/scoring";
 import type {
   BudgetScope,
@@ -33,6 +36,7 @@ const FILTER_LABELS: Record<string, string> = {
   outside_date_window: "outside the date window",
   outside_duration: "outside the trip length",
   over_budget_flights: "over the flight budget",
+  outside_destination_scope: "outside the selected continent/country",
   over_candidate_limit: "beyond the candidate limit",
 };
 
@@ -62,12 +66,64 @@ function Field({
   );
 }
 
-export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
-  const [response, setResponse] = useState<SearchResponse | null>(null);
+export function DiscoveryPanel({
+  defaults,
+  initialRequest = null,
+  initialResponse = null,
+  initialSnapshot = null,
+}: {
+  defaults: SearchDefaults;
+  initialRequest?: SearchRequest | null;
+  initialResponse?: SearchResponse | null;
+  initialSnapshot?: { id: number; created_at: string } | null;
+}) {
+  const [response, setResponse] = useState<SearchResponse | null>(initialResponse);
+  const [snapshot, setSnapshot] = useState<{ id: number; created_at: string } | null>(
+    initialSnapshot,
+  );
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [weights, setWeights] = useState<WeightConfig>(DEFAULT_WEIGHTS);
-  const [budgetScope, setBudgetScope] = useState<BudgetScope>(defaults.budget_scope);
+  const [weights, setWeights] = useState<WeightConfig>(
+    initialRequest?.weight_config ?? DEFAULT_WEIGHTS,
+  );
+  const [budgetScope, setBudgetScope] = useState<BudgetScope>(
+    initialRequest?.budget_scope ?? defaults.budget_scope,
+  );
+  const [includeHotels, setIncludeHotels] = useState(
+    initialRequest?.include_hotels ?? false,
+  );
+  const [hotelsEnabled, setHotelsEnabled] = useState<boolean | null>(null);
+  const [continent, setContinent] = useState<Continent | "">(
+    (initialRequest?.continent as Continent | null | undefined) ?? "",
+  );
+  const [country, setCountry] = useState(initialRequest?.country ?? "");
+
+  // The server decides whether hotel estimates are enabled; a disabled server must not
+  // offer a lodging budget scope that it would never fulfil.
+  useEffect(() => {
+    let active = true;
+    getHealth()
+      .then((health) => {
+        if (!active) {
+          return;
+        }
+        setHotelsEnabled(health.hotels_enabled);
+        if (!health.hotels_enabled) {
+          setIncludeHotels(false);
+          setBudgetScope((current) =>
+            current === "flights_and_lodging" ? "flights" : current,
+          );
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setHotelsEnabled(null);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const ranked = useMemo(
     () => (response ? rankCandidates(response.candidates, weights) : []),
@@ -108,12 +164,15 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
       travelers: Number(formData.get("travelers")),
       budget_per_person_eur: Number(formData.get("budget")),
       budget_scope: budgetScope,
+      include_hotels: includeHotels,
       hotel_preferences: {
         min_rating: minRating ? (Number(minRating) as 3.5 | 4.0 | 4.5) : null,
         free_cancellation: formData.get("hotel_free_cancellation") === "on",
         include_vacation_rentals: formData.get("hotel_include_rentals") === "on",
       },
       max_flight_hours: Number(formData.get("max_flight_hours")),
+      continent: continent || null,
+      country: country || null,
       interests: String(formData.get("interests") ?? "")
         .split(",")
         .map((interest) => interest.trim())
@@ -125,7 +184,14 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
     setPending(true);
     setError(null);
     try {
-      setResponse(await searchDestinations(payload));
+      const nextResponse = await searchDestinations(payload);
+      setResponse(nextResponse);
+      setSnapshot(null);
+      // A fresh result must not keep the history id in the URL, or a refresh would
+      // show the old snapshot again.
+      if (window.location.search.includes("history=")) {
+        window.history.replaceState(null, "", "/");
+      }
     } catch (err) {
       setResponse(null);
       setError(err instanceof Error ? err.message : "Search failed");
@@ -136,6 +202,7 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
 
   const isLive = response?.mode === "live";
   const sampleFlight = ranked[0]?.candidate.flight ?? null;
+  const countryOptions = countriesForContinent(continent);
   const providerSummary = response
     ? Object.entries(response.meta.provider_calls_by_provider)
         .filter(([, calls]) => calls > 0)
@@ -145,6 +212,25 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
 
   return (
     <section className="mx-auto max-w-6xl px-6">
+      {snapshot ? (
+        <div className="mb-5 rounded-xl border border-sky-400/25 bg-sky-400/5 px-4 py-3">
+          <p className="text-sm font-medium text-sky-200">
+            Reopened stored search from {formatDateTime(snapshot.created_at)}
+          </p>
+          <p className="mt-1 text-xs leading-relaxed text-stone-400">
+            These are the exact results you saved: fares, weather and scores are not
+            refreshed, and reopening costs no provider calls. The form keeps the original
+            dates, so run the search again for current prices.
+          </p>
+          <Link
+            href="/"
+            className="mt-2 inline-block text-xs font-medium text-sky-300 underline-offset-2 hover:underline"
+          >
+            Start a new search
+          </Link>
+        </div>
+      ) : null}
+
       <form
         onSubmit={handleSubmit}
         className="rounded-2xl border border-stone-800 bg-stone-900/50 p-5 shadow-2xl shadow-black/20 sm:p-6"
@@ -237,14 +323,48 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
               className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
             />
           </Field>
-          <Field label="Budget covers" hint="What the cap is compared with">
+          <Field
+            label="Hotel estimates"
+            hint={
+              hotelsEnabled === false
+                ? "Disabled on this server (HOTEL_ESTIMATES_ENABLED=false)."
+                : "Adds one SerpApi search per shortlisted destination."
+            }
+          >
+            <label className="mt-1.5 flex items-center gap-2 rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-300">
+              <input
+                type="checkbox"
+                checked={includeHotels}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  setIncludeHotels(checked);
+                  if (!checked) {
+                    setBudgetScope("flights");
+                  }
+                }}
+                disabled={hotelsEnabled === false}
+                className="h-3.5 w-3.5 accent-emerald-400"
+              />
+              Search hotel prices for the shortlist
+            </label>
+          </Field>
+          <Field
+            label="Budget covers"
+            hint={
+              includeHotels
+                ? "What the cap is compared with"
+                : "Enable hotel estimates to compare flights + lodging"
+            }
+          >
             <select
               name="budget_scope"
               value={budgetScope}
               onChange={(event) => setBudgetScope(event.target.value as BudgetScope)}
               className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
             >
-              <option value="flights_and_lodging">Flights + lodging</option>
+              {includeHotels ? (
+                <option value="flights_and_lodging">Flights + lodging</option>
+              ) : null}
               <option value="flights">Flights only</option>
             </select>
           </Field>
@@ -256,7 +376,40 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
               className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
             />
           </Field>
-          {budgetScope === "flights_and_lodging" ? (
+          <Field label="Continent" hint="Empty = search everywhere">
+            <select
+              name="continent"
+              value={continent}
+              onChange={(event) => {
+                setContinent(event.target.value as Continent | "");
+                setCountry("");
+              }}
+              className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
+            >
+              <option value="">Anywhere</option>
+              {CONTINENTS.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Country" hint="Optional; narrows the continent">
+            <select
+              name="country"
+              value={country}
+              onChange={(event) => setCountry(event.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
+            >
+              <option value="">Any country</option>
+              {countryOptions.map((option) => (
+                <option key={option.code} value={option.name}>
+                  {option.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {includeHotels ? (
             <>
               <Field label="Hotel min rating" hint="Only Google Hotels-supported thresholds">
                 <select
@@ -355,6 +508,11 @@ export function DiscoveryPanel({ defaults }: { defaults: SearchDefaults }) {
               >
                 {isLive ? "Live data" : "Fixture data"}
               </span>
+              {snapshot ? (
+                <span className="rounded-full border border-sky-400/30 bg-sky-400/10 px-2.5 py-1 text-[11px] font-medium text-sky-300">
+                  Stored snapshot
+                </span>
+              ) : null}
               {response.meta.discovery_mode === "flights_curated" ? (
                 <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] font-medium text-amber-300">
                   Flights fallback

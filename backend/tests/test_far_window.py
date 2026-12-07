@@ -79,13 +79,19 @@ def test_destinations_are_ordered_by_interest_overlap():
     ordered = order_by_interests(curated_destinations(), request.interests)
 
     assert "food" in ordered[0].interests
+    overlap = [
+        destination
+        for destination in ordered
+        if {"food"} & {interest.casefold() for interest in destination.interests}
+    ]
     zero_overlap = [
         destination
         for destination in ordered
         if not {"food"} & {interest.casefold() for interest in destination.interests}
     ]
-    assert {destination.airport for destination in zero_overlap} == {"TIV", "PRG"}
-    assert ordered[-2:] == zero_overlap  # destinations without overlap come last
+    assert overlap and zero_overlap
+    assert ordered[: len(overlap)] == overlap
+    assert ordered[-len(zero_overlap) :] == zero_overlap
 
 
 def test_fallback_builds_candidates_with_the_requested_dates():

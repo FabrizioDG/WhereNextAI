@@ -8,6 +8,7 @@ import httpx
 from app.config import Settings
 from app.db import get_cache
 from app.models.schemas import Candidate, SearchMeta, SearchRequest, SearchResponse
+from app.places import continent_for_country, matches_destination_scope, scope_label
 from app.providers.base import ProviderResult
 from app.providers.fixtures import FixtureDiscoveryProvider
 from app.providers.openmeteo import OpenMeteoClimateProvider
@@ -38,10 +39,18 @@ def apply_hard_filters(
         "outside_date_window": 0,
         "outside_duration": 0,
         "over_budget_flights": 0,
+        "outside_destination_scope": 0,
     }
     kept: list[Candidate] = []
 
     for candidate in candidates:
+        if not matches_destination_scope(
+            candidate.destination.country,
+            continent=request.continent,
+            country=request.country,
+        ):
+            filtered["outside_destination_scope"] += 1
+            continue
         flight = candidate.flight
         if flight is not None:
             if flight.departure_date < request.earliest_departure:
@@ -118,6 +127,11 @@ def _no_results_reason(
             f"{filtered['over_budget_flights']} over the "
             f"€{request.budget_per_person_eur:g} flight budget"
         )
+    if filtered.get("outside_destination_scope"):
+        reasons.append(
+            f"{filtered['outside_destination_scope']} outside "
+            f"{scope_label(request.continent, request.country)}"
+        )
     detail = f" ({'; '.join(reasons)})" if reasons else ""
     return (
         f"{len(result.candidates)} sample itineraries were found, but none passed your hard "
@@ -169,6 +183,7 @@ async def run_search(
             candidate_limit=MAX_CANDIDATES,
             discovery_mode="fixture",
             budget_scope=request.budget_scope,
+            hotels_enabled=settings.hotel_estimates_enabled,
             filtered=filtered,
             no_results_reason=no_results_reason,
             warnings=warnings,
@@ -224,7 +239,11 @@ async def _live_search(
         )
         climate_provider = OpenMeteoClimateProvider(client=client, cache=cache)
         flights_provider = SerpApiFlightsProvider(api_key, client=client, cache=cache)
-        hotels_provider = SerpApiHotelsProvider(api_key, client=client, cache=cache)
+        hotels_provider = (
+            SerpApiHotelsProvider(api_key, client=client, cache=cache)
+            if settings.hotel_estimates_enabled
+            else None
+        )
         return await _execute_live(
             request,
             settings,
@@ -235,6 +254,14 @@ async def _live_search(
             usage=usage,
             monthly_remaining=monthly_remaining,
         )
+
+
+def _targets_non_europe(request: SearchRequest) -> bool:
+    if request.continent:
+        return request.continent != "Europe"
+    if request.country:
+        return continent_for_country(request.country) != "Europe"
+    return False
 
 
 async def _execute_live(
@@ -248,32 +275,67 @@ async def _execute_live(
     usage: SerpApiUsage | None,
     monthly_remaining: int | None,
 ) -> SearchResponse:
-    result = await discovery.search(request)
     far_window = False
+    targeted = False
     fallback_calls = 0
-    if result.out_of_horizon and flights is not None:
-        fallback_budget = max(0, _run_cap(settings, far_window=True) - SHORTLIST_SIZE)
+
+    # A disabled hotel estimate must not spend SerpApi searches, even when a provider is
+    # injected; the shortlist then carries flight costs only.
+    if not settings.hotel_estimates_enabled:
+        hotels = None
+
+    def fallback_budget(already_used: int) -> int:
+        budget = max(0, _run_cap(settings, far_window=True) - SHORTLIST_SIZE)
         if monthly_remaining is not None:
-            fallback_budget = min(
-                fallback_budget, max(0, monthly_remaining - result.provider_calls)
-            )
-        if fallback_budget > 0:
-            far_window = True
+            budget = min(budget, max(0, monthly_remaining - already_used))
+        return budget
+
+    if flights is not None and _targets_non_europe(request):
+        targeted = True
+        budget = fallback_budget(0)
+        if budget > 0:
             fallback = await discover_with_flights(
-                request, flights, max_calls=fallback_budget
+                request, flights, max_calls=budget, context="targeted"
             )
             fallback_calls = fallback.provider_calls
             result = ProviderResult(
                 candidates=fallback.candidates,
-                provider_calls=result.provider_calls + fallback.provider_calls,
-                warnings=[*result.warnings, *fallback.warnings],
+                provider_calls=fallback.provider_calls,
+                warnings=fallback.warnings,
                 no_results_reason=fallback.no_results_reason,
                 preconfirmed_flights=True,
             )
         else:
-            result.warnings.append(
-                "No provider-call budget left for the far-window Google Flights lookups."
+            message = "No provider-call budget left for the targeted Google Flights lookups."
+            result = ProviderResult(
+                candidates=[],
+                provider_calls=0,
+                warnings=[message],
+                no_results_reason=message,
             )
+    else:
+        result = await discovery.search(request)
+        if result.out_of_horizon and flights is not None:
+            budget = fallback_budget(result.provider_calls)
+            if budget > 0:
+                far_window = True
+                fallback = await discover_with_flights(
+                    request, flights, max_calls=budget
+                )
+                fallback_calls = fallback.provider_calls
+                result = ProviderResult(
+                    candidates=fallback.candidates,
+                    provider_calls=result.provider_calls + fallback.provider_calls,
+                    warnings=[*result.warnings, *fallback.warnings],
+                    no_results_reason=fallback.no_results_reason,
+                    preconfirmed_flights=True,
+                )
+            else:
+                result.warnings.append(
+                    "No provider-call budget left for the far-window Google Flights lookups."
+                )
+
+    curated_flights = far_window or targeted
 
     candidates, filtered = _prepare(request, result.candidates)
     no_results_reason = (
@@ -299,7 +361,7 @@ async def _execute_live(
 
     warnings = [*result.warnings, *climate_result.warnings]
     calls_by_provider: dict[str, int] = {}
-    if far_window:
+    if curated_flights:
         calls_by_provider[flights.name] = fallback_calls
     else:
         calls_by_provider[discovery.name] = result.provider_calls
@@ -308,14 +370,15 @@ async def _execute_live(
 
     shortlist_flight_calls = 0
     hotels_calls = 0
-    if flights is not None and hotels is not None and candidates:
-        remaining_run = _run_cap(settings, far_window) - result.provider_calls
+    if flights is not None and candidates:
+        remaining_run = _run_cap(settings, curated_flights) - result.provider_calls
         if monthly_remaining is not None:
             remaining_run = min(remaining_run, monthly_remaining - result.provider_calls)
-        if far_window:
-            per_candidate = 0 if request.budget_scope == "flights" else 1
-        else:
-            per_candidate = 1 if request.budget_scope == "flights" else 2
+        # One Flights confirmation per candidate, unless the curated lookup already priced it,
+        # plus one Hotels search when the user asked for lodging estimates.
+        per_candidate = 0 if curated_flights else 1
+        if hotels is not None and request.include_hotels:
+            per_candidate += 1
         if per_candidate == 0:
             shortlist_size = min(SHORTLIST_SIZE, len(candidates))
         else:
@@ -331,7 +394,8 @@ async def _execute_live(
                 flights,
                 hotels,
                 size=shortlist_size,
-                confirm_flights=not far_window,
+                confirm_flights=not curated_flights,
+                include_hotels=request.include_hotels,
             )
             shortlist_flight_calls = getattr(flights, "calls", 0) - flights_before
             hotels_calls = getattr(hotels, "calls", 0) - hotels_before
@@ -339,7 +403,8 @@ async def _execute_live(
             calls_by_provider[flights.name] = (
                 calls_by_provider.get(flights.name, 0) + shortlist_flight_calls
             )
-            calls_by_provider[hotels.name] = hotels_calls
+            if hotels is not None and hotels_calls:
+                calls_by_provider[hotels.name] = hotels_calls
             if shortlist_size < SHORTLIST_SIZE:
                 warnings.append(
                     f"Shortlist limited to {shortlist_size} destinations "
@@ -348,7 +413,7 @@ async def _execute_live(
         else:
             warnings.append("No provider-call budget left for shortlist confirmation.")
 
-    if not candidates and not far_window:
+    if not candidates and not curated_flights:
         warnings.append(
             "Explore returns sample itineraries inside a month; exact dates are chosen by the "
             "provider, not by the app."
@@ -357,6 +422,11 @@ async def _execute_live(
         warnings.append(
             "Far-window fares are Google Flights results for one sample stay length; other "
             "dates inside your window may price differently."
+        )
+    elif targeted:
+        warnings.append(
+            "Targeted region fares are Google Flights results for one sample stay length; "
+            "the curated list does not cover every country."
         )
     else:
         warnings.append(
@@ -402,9 +472,10 @@ async def _execute_live(
             provider_calls_by_provider=calls_by_provider,
             serpapi_monthly_used=serpapi_used,
             budget_scope=request.budget_scope,
+            hotels_enabled=settings.hotel_estimates_enabled,
             shortlist=shortlist_ids,
             candidate_limit=MAX_CANDIDATES,
-            discovery_mode="flights_curated" if far_window else "explore",
+            discovery_mode="flights_curated" if curated_flights else "explore",
             filtered=filtered,
             no_results_reason=no_results_reason,
             warnings=warnings,

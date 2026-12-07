@@ -24,6 +24,7 @@ async def enrich_shortlist(
     *,
     size: int = SHORTLIST_SIZE,
     confirm_flights: bool = True,
+    include_hotels: bool = False,
 ) -> ShortlistEnrichment:
     eligible = [
         candidate
@@ -34,7 +35,8 @@ async def enrich_shortlist(
     for candidate in shortlist:
         candidate.shortlisted = True
 
-    fetch_lodging = request.budget_scope == "flights_and_lodging"
+    lodging_enabled = hotels is not None
+    fetch_lodging = include_hotels and lodging_enabled
 
     async def enrich(candidate: Candidate) -> None:
         flight = candidate.flight
@@ -43,15 +45,26 @@ async def enrich_shortlist(
 
         if confirm_flights:
             try:
-                confirmed = await flights.confirm(
-                    origins=request.origin_airports,
-                    destination=candidate.destination,
-                    departure_date=flight.departure_date,
-                    return_date=flight.return_date,
-                    travelers=request.travelers,
-                )
+                if hasattr(flights, "confirm_options"):
+                    confirmed, alternative = await flights.confirm_options(
+                        origins=request.origin_airports,
+                        destination=candidate.destination,
+                        departure_date=flight.departure_date,
+                        return_date=flight.return_date,
+                        travelers=request.travelers,
+                    )
+                else:
+                    confirmed = await flights.confirm(
+                        origins=request.origin_airports,
+                        destination=candidate.destination,
+                        departure_date=flight.departure_date,
+                        return_date=flight.return_date,
+                        travelers=request.travelers,
+                    )
+                    alternative = None
                 if confirmed is not None:
                     candidate.flight = confirmed
+                    candidate.alternative_flight = alternative
                 else:
                     candidate.warnings.append(
                         "Flight confirmation returned no fare; the Explore sample is shown "
@@ -78,7 +91,13 @@ async def enrich_shortlist(
             except ProviderError as exc:
                 candidate.warnings.append(f"Hotel estimate failed: {exc}")
 
-        candidate.cost = _build_cost(candidate, request, quote, nights)
+        candidate.cost = _build_cost(
+            candidate,
+            request,
+            quote,
+            nights,
+            include_hotels=include_hotels,
+        )
         candidate.budget_verdict = _budget_verdict(candidate.cost, request)
         if candidate.budget_verdict == "over":
             candidate.shortlisted = False
@@ -103,10 +122,27 @@ async def enrich_shortlist(
                 f"Shortlist: {len(kept)} of the top {len(shortlist)} by score fit the "
                 "selected budget scope; flight fares come from the date-specific lookup."
             )
-        if request.budget_scope == "flights":
+        if not include_hotels:
+            if request.budget_scope == "flights":
+                warnings.append(
+                    "Budget scope is flights only and hotel search was not requested: lodging "
+                    "and daily spending are excluded."
+                )
+            else:
+                warnings.append(
+                    "Hotel search was not requested (include_hotels=false): shortlisted costs "
+                    "are flight-only, so totals stay unknown."
+                )
+        elif not lodging_enabled:
             warnings.append(
-                "Budget scope is flights only: lodging was not fetched and daily spending "
-                "is excluded."
+                "Hotel estimates are disabled on this server (HOTEL_ESTIMATES_ENABLED=false): "
+                "no lodging search was made, so shortlisted costs are flight-only and totals "
+                "stay unknown."
+            )
+        elif request.budget_scope == "flights":
+            warnings.append(
+                "Budget scope is flights only: lodging was estimated for information and is "
+                "excluded from the budget check."
             )
         else:
             warnings.append(
@@ -125,15 +161,36 @@ async def enrich_shortlist(
     )
 
 
-def _build_cost(candidate: Candidate, request: SearchRequest, quote, nights: int) -> CostEstimate:
+def _build_cost(
+    candidate: Candidate,
+    request: SearchRequest,
+    quote,
+    nights: int,
+    *,
+    include_hotels: bool = False,
+) -> CostEstimate:
     flight_pp = candidate.flight.price if candidate.flight else None
     lodging_pp = round(quote.total / request.travelers, 2) if quote else None
     flights_only = request.budget_scope == "flights"
+
+    if quote is not None:
+        lodging_note = (
+            "Lodging was estimated for information and is excluded from the flight-only budget."
+            if flights_only
+            else "Lodging is one unit divided by travellers; room capacity is not verified."
+        )
+    elif include_hotels:
+        lodging_note = (
+            "Hotel search was requested but no estimate is available; lodging stays unknown."
+        )
+    else:
+        lodging_note = "Hotel search was not requested; lodging stays unknown."
+
     if flights_only:
         known_total = flight_pp
         assumptions = [
             f"{nights} nights, per person, round trip.",
-            "Budget scope is flights only; lodging was not fetched.",
+            lodging_note,
             "Daily spending, taxes and bags are excluded.",
         ]
     else:
@@ -144,7 +201,7 @@ def _build_cost(candidate: Candidate, request: SearchRequest, quote, nights: int
         )
         assumptions = [
             f"{nights} nights, per person, round trip.",
-            "Lodging is one unit divided by travellers; room capacity is not verified.",
+            lodging_note,
             "Daily spending is not estimated yet; totals are known costs only.",
         ]
     if candidate.flight and candidate.flight.provider != "serpapi_google_flights":

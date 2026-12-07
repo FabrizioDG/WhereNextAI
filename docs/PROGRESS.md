@@ -1,21 +1,167 @@
 # Progress — WhereNext AI
 
-_Last updated: 2026-12-06 (budget scopes and hotel filters)._
+_Last updated: 2026-12-07 (local accounts, admin sign-in management and per-user search history)._
 
 ## Status at a glance
 
 | Item | Value |
 |---|---|
-| Phase | P2 core complete, plus **P2a** diagnostics, the **far-window fallback** and **budget scopes** |
-| End-to-end | search → discovery → hard filters → climate → scoring → shortlist costs → UI/map |
-| Live mode | SerpApi Explore / Flights / Hotels + Open-Meteo (real calls, cached) |
+| Phase | P2 core complete, plus **P2a** diagnostics, the **far-window fallback**, **budget scopes**, **destination targeting** and **P2c accounts/history** |
+| End-to-end | login → search → discovery → hard filters → climate → scoring → shortlist costs → snapshot saved to history → reopen |
+| Live mode | SerpApi Explore + Flights always; Hotels only when the request asks (`include_hotels`) and the operator allows it; Open-Meteo (real calls, cached) |
 | Fixture mode | 17-city synthetic dataset, no keys, no provider calls |
-| Tests | **46 backend tests, all passing** |
-| Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass |
-| SerpApi usage | **63 / 250** searches in 2026-12 (`data/usage/serpapi.json`) |
+| Accounts | local SQLite accounts, scrypt hashes, HttpOnly session cookies, admin manages sign-ins; first admin from `ADMIN_EMAIL`/`ADMIN_PASSWORD` |
+| Tests | **76 backend tests collected, 75 passing** (1 sandbox-blocked `tmp_path` case) |
+| Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
+| SerpApi usage | **107 / 250** searches in 2026-12 (`data/usage/serpapi.json`) |
 | Next | P2b UI (detail pages, climate charts), P3 research/chat |
 
+## Latest changes — 2026-12-07
+
+### Accounts, admin-managed logins and reopenable search history
+
+**Why.** The app was a single anonymous surface with no notion of who searched, and results
+disappeared when the page reloaded. The user asked for user profiling with a login, an admin
+who manages sign-ins, and a history of searches that can be reopened and reviewed.
+
+**What changed — backend:**
+
+- **`users`** (`email`, `display_name`, `password_hash`, `is_admin`, `is_active`,
+  `last_login_at`). Passwords use stdlib `hashlib.scrypt` (n=2^14, r=8, p=1, 16-byte random
+  salt) with `hmac.compare_digest`.
+- **`auth_sessions`**: 256-bit random tokens; only the SHA-256 hash is stored. HttpOnly,
+  SameSite=Lax cookie (`wherenext_session`), 7-day TTL, `path=/`, `Secure` controlled by
+  `SESSION_COOKIE_SECURE`. Sessions are revoked on logout, admin password reset, and (for the
+  whole account) on password change other than the current browser.
+- **Bootstrap admin**: on first start, if no admin exists, `ensure_admin` creates the account
+  from `ADMIN_EMAIL` / `ADMIN_PASSWORD` (defaults `admin@wherenext.local` /
+  `wherenext-admin`, with a startup warning). It never overwrites an existing account.
+- **`/api/auth`**: `POST /login`, `POST /logout`, `GET /me`, `PATCH /me` (display name and/or
+  password with the current password).
+- **`/api/admin/users`**: list (with per-user search count), create, patch (name, password,
+  admin flag, active flag) and delete. Self-disable/self-demote/self-delete are refused, and at
+  least one active admin must remain. An admin password reset revokes that user's sessions;
+  disabling blocks an already-open session immediately because every request re-checks
+  `is_active`.
+- **Login protection**: generic `Invalid email or password` for unknown email or wrong
+  password, an equal-cost dummy hash for unknown emails, and an in-process throttle (5 failures
+  per email per 5 minutes → `429`).
+- **`search_history`**: each successful `/api/search` stores the request, the full response
+  snapshot, title, mode and candidate counts for the current user; 100 entries per user
+  (`HISTORY_MAX_PER_USER`), oldest pruned. `GET /api/history`, `GET /api/history/{id}` and
+  `DELETE /api/history/{id}` are user-scoped; a foreign id returns `404`.
+- **`POST /api/search` now requires a session** (`401` otherwise). A history write failure is
+  logged and rolled back rather than discarding a successful (possibly paid) search.
+
+**What changed — frontend:**
+
+- Auth provider + app shell gate: unauthenticated users are redirected to `/login`; the header
+  shows the signed-in user, a sign-out button and an admin-only **Users** link.
+- **`/login`**, **`/account`** (display name, password change), **`/history`** (paginated list,
+  delete, reopen), **`/admin/users`** (create accounts, promote/demote, enable/disable, reset
+  password, delete).
+- **Reopening a snapshot** loads `/?history=<id>` server-side with the session cookie forwarded,
+  restores the original form values and renders the stored response. A banner states that
+  fares/weather are not refreshed and no provider calls are made. A new search clears the
+  history id from the URL.
+- `GET /api/auth/me` drives the shell; the backend remains the authority on every endpoint.
+
+**Tests.** New `tests/test_auth.py` (login cookie flags, generic errors, inactive accounts,
+logout, profile/password change with session revocation, throttle, admin CRUD, self-lockout and
+last-admin guards, bootstrap idempotence) and `tests/test_history.py` (save, reopen, per-user
+isolation, delete, retention cap, pagination, auth requirement). The existing search tests now
+run through an authenticated fixture. Test DBs live under `backend/data/wherenext-tests-*`
+(created with `Path.mkdir`; `tempfile.mkdtemp` directories are not openable under the sandbox).
+
+**Known limits.** No email delivery, invitation flow or self-service "forgot password" (an
+admin resets passwords); the throttle is in-process and resets on restart; no CSRF token —
+mutations are same-origin JSON with `SameSite=Lax` cookies; history stores full response JSON,
+so storage grows with searches but is capped per user; one role level (admin/member).
+
+### Hotel search is a per-search choice
+
+**Why.** Lodging estimates cost one SerpApi search per shortlisted destination (3 per cold
+search) and the monthly free quota is the binding constraint. The user now decides from the
+UI whether a search should spend quota on hotels, and that choice is independent of what the
+budget compares.
+
+**What changed:**
+
+- **`SearchRequest.include_hotels`** (default `false`): the per-search switch. When false the
+  shortlist still confirms flights (1 call each) but never calls Hotels, so `lodging` and
+  `total_min` stay `None` and `completeness` is `unknown`. A warning says the hotel search was
+  not requested.
+- **`budget_scope` is now independent**: `flights` + `include_hotels=true` fetches lodging for
+  information, shows it in the card/table, and keeps the budget verdict on the confirmed
+  flight only. `flights_and_lodging` + `include_hotels=false` leaves totals unknown (the
+  "missing data is unknown, not zero" rule).
+- **`Settings.hotel_estimates_enabled`** (env `HOTEL_ESTIMATES_ENABLED`, now default `true`)
+  is an operator kill-switch: with it false no Hotels call is possible, and the response warns
+  `HOTEL_ESTIMATES_ENABLED=false`.
+- **`SearchMeta.hotels_enabled`** and **`GET /api/health` → `hotels_enabled`** expose the
+  server capability so the client can disable the toggle when the operator turns hotels off.
+- **UI**: a "Hotel estimates" checkbox ("Search hotel prices for the shortlist"), off by
+  default and disabled with an explanation when the server forbids hotels. Only when it is on
+  does the "Budget covers" select offer "Flights + lodging"; turning it off resets the scope
+  to flights and hides the hotel filter fields.
+- **Per-run budget maths**: a hotel search is reserved per shortlist candidate only when
+  `include_hotels` is true and the server allows it.
+- **Cost**: a cold live search is **5 SerpApi calls** by default (2 Explore + 3 Flights) and 8
+  when hotel estimates are requested.
+- **Tests**: `include_hotels` false/true × budget scope combinations, the server kill-switch,
+  the unknown-total paths and the health flag (56 tests passing).
+
 ## Latest changes — 2026-12-06
+
+### Destination scope (continent/country) and flight alternatives
+
+**Why everything looked European.** It was not chance: the screenshot came from the
+**far-window fallback**, whose curated airport list contained only 17 European destinations.
+Near-term Explore results are also cheapest-first and Europe-heavy from a Milan origin. The
+app now lets the user choose a continent and/or a country; with no selection it searches
+anywhere.
+
+**What changed:**
+
+- **`SearchRequest.continent` / `country`** (both optional). The country is canonicalised
+  against a generated ISO country/continent table (`fixtures/countries.json`); a country that
+  does not belong to the selected continent is rejected with `422`.
+- **Explore results are post-filtered** by continent/country; the filter count and no-results
+  reason are exposed to the UI.
+- **Non-European targets use a global curated fallback**: 29 additional airports across Asia,
+  Africa, North America, South America and Oceania (`fixtures/global_destinations.json`).
+  Instead of asking Explore for a region it covers poorly, the app runs bounded, date-specific
+  Google Flights lookups on the matching curated cities (same 11-lookup guard as the
+  far-window path). Europe keeps the Explore flow.
+- **UI**: continent select (Anywhere by default) and country select filtered by continent;
+  country resets when the continent changes. Empty means worldwide.
+- **Flight alternatives**: `Candidate.alternative_flight` carries the cheapest **direct**
+  option when the provider returns one, otherwise the cheapest option with the fewest stops.
+  The cheapest overall remains the budgeted itinerary; the card shows the alternative with
+  price, duration and stops. Far-window curated lookups also expose the alternative.
+- **Tests**: 51 passing, including continent filtering, country/continent validation,
+  non-European targeting (Explore is not called), and direct-alternative parsing.
+
+**Measured live behavior:**
+
+| Search | Result |
+|---|---|
+| Asia / Japan, MXP, Feb 10–Mar 10 2027, 5–7 nights, €2000 pp | 2 candidates (Tokyo, Osaka), `flights_curated`, 2 Flights + 2 Hotels calls + 6 Open-Meteo calls, 4.7 s |
+| Europe / Greece, same cached window | 1 candidate (Athens), Explore mode, cheapest fare was already direct → no alternative shown |
+| Unit fixture with one-stop €154 pp and direct €200 pp | cheapest €154/1 stop, alternative €200/direct |
+
+Screenshot of the Japan selection: [`docs/screenshot-asia-live.png`](screenshot-asia-live.png).
+
+**Known limitations (destination scope):**
+
+- Non-Europe coverage is the **curated global list (46 airports total)**, not a full
+  destination search; countries without a curated airport return an explicit no-results
+  reason.
+- Transcontinental countries are assigned one continent (e.g. Türkiye → Asia), so a
+  country-level choice is more precise than a continent-level one.
+- Explore remains cheapest-first and Europe-heavy; filtering it can reduce the candidate pool.
+- The direct alternative is a second itinerary from the same Flights response, not a separate
+  price check; taxes/fees and availability remain indicative.
 
 ### Budget scopes and hotel filters
 
@@ -253,7 +399,7 @@ Checks at the time: ruff pass, **8 tests passed**, typecheck/lint/build pass, br
 | Check | Command | Result |
 |---|---|---|
 | Backend lint | `cd backend && ruff check --no-cache .` | Pass |
-| Backend tests | `pytest` with `-p no:cacheprovider -p no:tmpdir -k "not usage_counter"` | **38 passed** (1 deselected) |
+| Backend tests | `pytest backend/tests -q -p no:cacheprovider -k "not usage_counter"` | **56 passed** (1 deselected) |
 | Frontend types | `cd frontend && npm run typecheck` | Pass |
 | Frontend lint | `cd frontend && npm run lint` | Pass |
 | Page compiles | `GET http://127.0.0.1:3000` | `200`, form and hint render |
@@ -261,10 +407,15 @@ Checks at the time: ruff pass, **8 tests passed**, typecheck/lint/build pass, br
 | Aug 2027 search | `POST /api/search` | 8 candidates, 3 shortlisted, 11 Flights + 3 Hotels calls |
 | Warm repeat | same search | 0 calls, identical results |
 
-Test suite: 39 tests collected. The single `tmp_path` test
+Test suite: 57 tests collected. The single `tmp_path` test
 (`test_usage_counter_persists_and_respects_cap`) cannot run in this sandbox because newly
 created temp directories are access-denied; its logic was executed manually and passed. On a
 normal shell, plain `pytest -q` works.
+
+**2026-12-07 re-check (hotel toggle):** `pytest backend/tests -q -p no:cacheprovider -k "not
+usage_counter"` → 56 passed, 1 deselected; `ruff check --no-cache backend` → pass; frontend
+`npm run typecheck` and `npm run lint` → pass. No live search was run for this change, so no
+SerpApi quota was spent (the running dev backend still needed a restart to pick up the flag).
 
 **Not re-run this session:** production build and headless-Chrome smoke. Chrome and Edge abort
 in this sandbox (`crashpad OpenProcess` / `ProcessSingleton` access denied), so the new empty
@@ -282,7 +433,8 @@ last successful build/smoke evidence is from P2.
 - **Costs**: daily spending is missing, so completeness stays `partial` and the budget verdict
   can only be `over` or `unknown`.
 - **Lodging**: one unit for the whole party, cheapest property (often a hostel or guest house);
-  taxes/fees may be excluded.
+  taxes/fees may be excluded. Only fetched when the request asks (`include_hotels`, UI toggle,
+  off by default); otherwise shortlisted costs are flight-only and totals stay `unknown`.
 - **Climate**: historical monthly average with a comfort heuristic (ideal daily high 24 °C);
   explicit climate preferences are not interpreted.
 - **Interests**: scored only for the 17 curated airport profiles; other Explore destinations
@@ -306,20 +458,23 @@ last successful build/smoke evidence is from P2.
   terminal. If `:8000` is already in use, check `netstat -ano | findstr :8000` and stop the
   stale PID before starting a new one.
 - The Next.js dev server runs on `127.0.0.1:3000`; `/api/*` is proxied to the backend.
-- `.env` is live mode with valid keys; `.env.example` documents placeholders and the per-run
-  call budgets (`MAX_TRAVEL_PROVIDER_REQUESTS=10`, `MAX_FAR_WINDOW_REQUESTS=14`).
+- `.env` is live mode with valid keys; `.env.example` documents placeholders, the hotel
+  kill-switch (`HOTEL_ESTIMATES_ENABLED=true`; searches also need `include_hotels`) and the
+  per-run call budgets (`MAX_TRAVEL_PROVIDER_REQUESTS=10`, `MAX_FAR_WINDOW_REQUESTS=14`).
 - Sandbox limits observed this session: Next.js build/workers and headless Chrome/Edge are
   blocked; pytest cannot create `.pytest_cache` or `tmp_path`. These do not affect the app
   when run from a normal shell.
-- SerpApi usage counter reads **60 / 250** for 2026-12 after this session's live checks and
-  the two far-window runs.
+- SerpApi usage counter reads **107 / 250** for 2026-12 after the earlier live checks
+  (hotel search is now a per-search UI choice and defaults to off, so searches should consume
+  less quota).
 
 ## Next steps
 
 1. **P2b UI**: destination detail pages with monthly climate charts; split the long
    `discovery-panel` into smaller components.
-2. **Coverage**: extend the curated fallback list beyond the 17 fixture airports (or allow a
-   second sample date); evaluate Amadeus if a commercial agreement is acceptable.
+2. **Coverage**: extend the curated fallback list beyond the 46 fixture/global airports (or
+   allow a second sample date); evaluate Amadeus if a commercial agreement is acceptable.
+   Flight-provider alternatives are compared in `docs/FLIGHT_PROVIDER_OPTIONS.md`.
 3. **Costs**: add a daily-spending estimate so totals can become complete and the budget can
    be enforced as a soft constraint.
 4. **P3**: Tavily-based deep research with citations, SSE progress, bounded contextual chat.

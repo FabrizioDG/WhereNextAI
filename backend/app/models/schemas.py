@@ -1,12 +1,23 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
+
+from app.places import canonical_country, continent_for_country
 
 DataMode = Literal["fixture", "live"]
 BudgetScope = Literal["flights", "flights_and_lodging"]
+Continent = Literal[
+    "Africa",
+    "Asia",
+    "Europe",
+    "North America",
+    "South America",
+    "Oceania",
+    "Antarctica",
+]
 
 
 class HotelPreferences(BaseModel):
@@ -42,8 +53,15 @@ class SearchRequest(BaseModel):
     travelers: int = Field(default=1, ge=1, le=20)
     budget_per_person_eur: float = Field(gt=0)
     budget_scope: BudgetScope = "flights_and_lodging"
+    include_hotels: bool = Field(
+        default=False,
+        description="Search accommodation estimates for the shortlist (costs 1 SerpApi "
+        "search per destination). Independent of budget_scope.",
+    )
     hotel_preferences: HotelPreferences = Field(default_factory=HotelPreferences)
     max_flight_hours: float = Field(gt=0, le=24)
+    continent: Continent | None = None
+    country: str | None = Field(default=None, max_length=80)
     interests: list[str] = Field(default_factory=list)
     climate_preferences: list[str] = Field(default_factory=list)
     nationality: str | None = Field(default=None, min_length=2, max_length=2)
@@ -70,6 +88,16 @@ class SearchRequest(BaseModel):
             return None
         return value.strip().upper()
 
+    @field_validator("country")
+    @classmethod
+    def normalize_country(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        canonical = canonical_country(value)
+        if canonical is None:
+            raise ValueError("unknown destination country")
+        return canonical
+
     @model_validator(mode="after")
     def valid_window(self) -> Self:
         if self.earliest_departure > self.latest_return:
@@ -81,8 +109,12 @@ class SearchRequest(BaseModel):
             raise ValueError(
                 "duration_min does not fit between earliest_departure and latest_return"
             )
-        if self.earliest_departure < date.today():
-            raise ValueError("earliest_departure must not be in the past")
+        if (
+            self.continent
+            and self.country
+            and continent_for_country(self.country) != self.continent
+        ):
+            raise ValueError("country does not belong to the selected continent")
         return self
 
 
@@ -151,6 +183,7 @@ class CostEstimate(BaseModel):
 class Candidate(BaseModel):
     destination: Destination
     flight: FlightOffer | None = None
+    alternative_flight: FlightOffer | None = None
     climate: ClimateSummary | None = None
     cost: CostEstimate | None = None
     shortlisted: bool = False
@@ -166,6 +199,7 @@ class SearchMeta(BaseModel):
     provider_calls_by_provider: dict[str, int] = Field(default_factory=dict)
     serpapi_monthly_used: int | None = None
     budget_scope: BudgetScope = "flights_and_lodging"
+    hotels_enabled: bool = True
     shortlist: list[str] = Field(default_factory=list)
     candidate_limit: int = 30
     discovery_mode: Literal["explore", "flights_curated", "fixture"] | None = None
@@ -188,3 +222,145 @@ class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
     mode: DataMode
     version: str
+    hotels_enabled: bool = True
+
+
+# --- Accounts, sessions and admin management ---------------------------------
+
+
+def normalize_email(value: str) -> str:
+    """Lowercase and lightly validate an address without an extra email dependency."""
+    email = value.strip().lower()
+    local, _, domain = email.partition("@")
+    if (
+        not email
+        or len(email) > 254
+        or any(char.isspace() for char in email)
+        or not local
+        or not domain
+        or "." not in domain
+        or domain.startswith(".")
+        or domain.endswith(".")
+    ):
+        raise ValueError("invalid email address")
+    return email
+
+
+EmailAddress = Annotated[str, AfterValidator(normalize_email)]
+
+
+class LoginRequest(BaseModel):
+    email: EmailAddress
+    password: str = Field(min_length=1, max_length=200)
+
+
+class UserOut(BaseModel):
+    id: int
+    email: str
+    display_name: str
+    is_admin: bool
+    is_active: bool
+    created_at: datetime
+    last_login_at: datetime | None = None
+
+
+class AdminUserOut(UserOut):
+    search_count: int = 0
+
+
+class UserCreate(BaseModel):
+    email: EmailAddress
+    display_name: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=8, max_length=200)
+    is_admin: bool = False
+
+    @field_validator("display_name")
+    @classmethod
+    def strip_display_name(cls, value: str) -> str:
+        name = value.strip()
+        if not name:
+            raise ValueError("display_name must not be empty")
+        return name
+
+
+class UserUpdate(BaseModel):
+    """Admin edit. Omitted fields are left untouched."""
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=80)
+    password: str | None = Field(default=None, min_length=8, max_length=200)
+    is_admin: bool | None = None
+    is_active: bool | None = None
+
+    @field_validator("display_name")
+    @classmethod
+    def strip_display_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        name = value.strip()
+        if not name:
+            raise ValueError("display_name must not be empty")
+        return name
+
+    @model_validator(mode="after")
+    def something_to_change(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("no fields to update")
+        return self
+
+
+class ProfileUpdate(BaseModel):
+    """Self-service profile edit: display name and/or password (needs the current one)."""
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=80)
+    current_password: str | None = Field(default=None, max_length=200)
+    new_password: str | None = Field(default=None, min_length=8, max_length=200)
+
+    @field_validator("display_name")
+    @classmethod
+    def strip_display_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        name = value.strip()
+        if not name:
+            raise ValueError("display_name must not be empty")
+        return name
+
+    @model_validator(mode="after")
+    def consistent_password_change(self) -> Self:
+        if self.new_password is not None and self.current_password is None:
+            raise ValueError("current_password is required to set a new password")
+        if self.display_name is None and self.new_password is None:
+            raise ValueError("no changes requested")
+        return self
+
+
+# --- Search history ----------------------------------------------------------
+
+
+class HistorySummary(BaseModel):
+    id: int
+    created_at: datetime
+    title: str
+    origin_airports: list[str]
+    earliest_departure: date
+    latest_return: date
+    duration_min: int
+    duration_max: int
+    travelers: int
+    budget_per_person_eur: float
+    budget_scope: BudgetScope
+    mode: DataMode
+    candidate_count: int
+    shortlisted_count: int
+
+
+class HistoryDetail(HistorySummary):
+    request: SearchRequest
+    response: SearchResponse
+
+
+class HistoryPage(BaseModel):
+    items: list[HistorySummary]
+    total: int
+    limit: int
+    offset: int

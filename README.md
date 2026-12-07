@@ -4,17 +4,22 @@ Personal travel discovery and intelligence. Given your departure airports, flexi
 trip length, budget and interests, WhereNext suggests where to go next — and is explicit
 about what is measured, estimated or still unknown.
 
-**Status: P2 core complete.** Live discovery, historical climate, deterministic ranking,
-shortlist fare/hotel confirmation, selectable budget scope, known-cost comparison, MapLibre
-map, a persistent SQLite cache and a far-window Google Flights fallback work end-to-end.
-Destination detail pages, climate charts, daily living/meal costs and deep research/chat
-remain (see [docs/PLAN.md](docs/PLAN.md)).
+**Status: P2 core complete, plus local accounts and search history.** Live discovery, historical
+climate, deterministic ranking, shortlist fare/hotel confirmation, selectable budget scope,
+known-cost comparison, MapLibre map, a persistent SQLite cache and a far-window Google Flights
+fallback work end-to-end. Sign-in is required: every account has its own search history and an
+administrator manages accounts. Destination detail pages, climate charts, daily living/meal costs
+and deep research/chat remain (see [docs/PLAN.md](docs/PLAN.md)).
 
 ![WhereNext AI live results with map, shortlist comparison and ranked cards](docs/screenshot-p2-live.png)
 
 Fixture mode, no keys required:
 
 ![WhereNext AI fixture results](docs/screenshot-p0.png)
+
+Continent/country targeting, example Japan (curated Flights fallback):
+
+![WhereNext AI results filtered to Japan](docs/screenshot-asia-live.png)
 
 ## What works today
 
@@ -26,9 +31,18 @@ Fixture mode, no keys required:
   - Party-total fares converted to per-person indicative fares.
   - Open-Meteo historical climate for the departure month across three sample years.
   - Deterministic weighted ranking; missing data excluded and weights renormalized.
-  - Top 3 shortlist with Google Flights fare re-check and Google Hotels estimate.
-  - **Selectable budget scope**: flights only, or flights + one lodging unit, with hotel
-    filters (minimum rating 3.5/4.0/4.5, free cancellation, hotels only by default).
+  - Top 3 shortlist with Google Flights fare re-check; Google Hotels lodging estimates only
+    when the search asks for them (UI checkbox, `include_hotels: true`, off by default — one
+    SerpApi search per shortlisted destination).
+  - **Destination targeting**: optional continent and country; empty means worldwide.
+    Non-European targets use date-specific Google Flights lookups on a global curated list,
+    because Explore is cheapest-first and Europe-heavy.
+  - **Flight alternatives**: the card shows the cheapest direct option (or fewest-stops
+    alternative) next to the cheapest overall itinerary used for the budget.
+  - **Independent controls**: "Hotel estimates" decides whether lodging is searched at all;
+    "Budget covers" decides whether the budget compares the flight alone or flight + one
+    lodging unit. Hotel filters (minimum rating 3.5/4.0/4.5, free cancellation, hotels only by
+    default) appear only when lodging estimates are on.
   - Far-window fallback: if the dates are beyond Explore's six-month window, bounded Google
     Flights lookups on a curated 17-airport list produce date-specific candidates (labelled
     "Flights fallback", narrower coverage).
@@ -37,6 +51,13 @@ Fixture mode, no keys required:
   - MapLibre map and a comparison table.
 - **Local weight sliders**: changing weights re-ranks candidates in the browser without any
   API call.
+- **Accounts and sessions**: email/password sign-in with scrypt password hashes, HttpOnly
+  session cookies, an admin bootstrap on first start, and an admin page to create accounts,
+  promote/demote admins, disable access, reset passwords and delete users. Members edit their
+  own display name and password.
+- **Search history**: every search is saved per user with its full result snapshot. The
+  History page lists, paginates and deletes entries; "Reopen" restores the original form and
+  results without new provider calls or refreshed prices.
 - **Persistent SQLite cache**: climate 180 days, Explore/Flights 1h, Hotels 6h. Repeated
   searches and backend restarts reuse provider responses instead of paying again.
 - **Transparency**: score coverage, filter counts, provider calls, SerpApi monthly usage,
@@ -69,6 +90,11 @@ npm run dev
 Open http://localhost:3000. The Next.js server proxies `/api/*` to
 `http://127.0.0.1:8000` (override with `BACKEND_URL` in `frontend/.env.local`).
 
+On the first backend start, if no administrator exists, the app creates one from
+`ADMIN_EMAIL` / `ADMIN_PASSWORD` (defaults: `admin@wherenext.local` / `wherenext-admin`, with a
+startup warning). Sign in, use **Users** to create member accounts, and change the default
+password in **Account** before sharing access.
+
 ## Enabling live mode
 
 1. Copy `.env.example` to `.env` in the project root and add your keys.
@@ -87,11 +113,12 @@ GEOAPIFY_API_KEY=
 DATABASE_URL=sqlite:///./data/wherenext.db
 ```
 
-A cold live search typically makes **8 SerpApi calls**: 2 Explore (one month × two duration
-buckets) + 3 Flights + 3 Hotels, plus ~36 Open-Meteo requests for 12 destinations × 3 years.
-It takes a few seconds on a cold cache and near-zero provider calls on a repeat. The SerpApi
-monthly counter is stored in `data/usage/serpapi.json`; the cache lives in
-`data/wherenext.db`.
+A cold live search makes **5 SerpApi calls** by default: 2 Explore (one month × two duration
+buckets) + 3 Flights. Turning on "Hotel estimates" adds up to 3 Hotels searches (8 total), so
+lodging is only paid for when it is wanted. Expect ~36 Open-Meteo requests for 12 destinations
+× 3 years. It takes a few seconds on a cold cache and near-zero provider calls on a repeat.
+The SerpApi monthly counter is stored in `data/usage/serpapi.json`; the cache, accounts and
+search history live in `data/wherenext.db`.
 
 `DATA_MODE=fixture` is the safe default. Live mode is never a silent fallback: a missing key
 or exhausted monthly cap returns a clear `503`.
@@ -113,8 +140,14 @@ searches for the same destination/month/year tuple make **zero** Open-Meteo call
 | Variable | Purpose | Default |
 |---|---|---|
 | `DATA_MODE` | `fixture` or `live` | `fixture` |
+| `ADMIN_EMAIL` | Bootstrap administrator (created only when no admin exists) | `admin@wherenext.local` |
+| `ADMIN_PASSWORD` | Bootstrap administrator password | `wherenext-admin` |
+| `SESSION_TTL_DAYS` | Session lifetime in days | `7` |
+| `SESSION_COOKIE_SECURE` | Require HTTPS for the session cookie | `false` |
+| `HISTORY_MAX_PER_USER` | Stored searches kept per user (oldest pruned) | `100` |
 | `SERPAPI_KEY` | Explore, Flights, Hotels | empty |
 | `SERPAPI_MONTHLY_CAP` | Self-imposed monthly search cap | `250` |
+| `HOTEL_ESTIMATES_ENABLED` | Operator kill-switch for Google Hotels estimates | `true` |
 | `TAVILY_API_KEY` | Deep research search/extract (P3) | empty |
 | `DEEPSEEK_API_KEY` | LLM extraction, synthesis, chat (P3) | empty |
 | `DEEPSEEK_BASE_URL` | OpenAI-compatible base URL | `https://api.deepseek.com` |
@@ -128,9 +161,25 @@ searches for the same destination/month/year tuple make **zero** Open-Meteo call
 
 ## API
 
-`GET /api/health` → `{"status":"ok","mode":"fixture","version":"0.1.0"}`
+All endpoints except `GET /api/health` and `POST /api/auth/login` require the session cookie.
 
-`POST /api/search` takes:
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/auth/login` | `{email, password}` → user; sets the HttpOnly session cookie |
+| `POST /api/auth/logout` | Revokes the current session |
+| `GET /api/auth/me` | Current user (`401` when signed out) |
+| `PATCH /api/auth/me` | Display name and/or password (current password required) |
+| `GET /api/history` | Paginated summaries of the caller's saved searches |
+| `GET /api/history/{id}` | Stored request + full response snapshot (`404` for other users) |
+| `DELETE /api/history/{id}` | Delete one stored search |
+| `GET /api/admin/users` | Admin: accounts with per-user search counts |
+| `POST /api/admin/users` | Admin: create an account |
+| `PATCH /api/admin/users/{id}` | Admin: name, password, admin flag, active flag |
+| `DELETE /api/admin/users/{id}` | Admin: delete an account and its history |
+
+`GET /api/health` → `{"status":"ok","mode":"fixture","version":"0.1.0","hotels_enabled":true}`
+
+`POST /api/search` (authenticated) takes:
 
 ```json
 {
@@ -142,6 +191,9 @@ searches for the same destination/month/year tuple make **zero** Open-Meteo call
   "travelers": 2,
   "budget_per_person_eur": 650,
   "budget_scope": "flights_and_lodging",
+  "include_hotels": true,
+  "continent": null,
+  "country": null,
   "hotel_preferences": {
     "min_rating": 4.0,
     "free_cancellation": false,
@@ -154,9 +206,10 @@ searches for the same destination/month/year tuple make **zero** Open-Meteo call
 }
 ```
 
-Response: `mode`, `generated_at`, `candidates[]` (destination, flight, climate, cost, score,
-component scores, coverage, shortlist flag, budget verdict, warnings) and `meta` (shortlist
-IDs, budget scope, provider calls by provider, SerpApi monthly usage, filter counts, warnings).
+Response: `mode`, `generated_at`, `candidates[]` (destination, flight, alternative flight,
+climate, cost, score, component scores, coverage, shortlist flag, budget verdict, warnings)
+and `meta` (shortlist IDs, budget scope, hotel capability, provider calls by provider, SerpApi
+monthly usage, filter counts, warnings).
 
 Validation: dates ordered, min nights fit in the window, departure not in the past, max
 flight time positive, at least one positive weight.
@@ -175,6 +228,20 @@ Default weights: budget 35%, climate 25%, interests 20%, logistics 10%, context 
 
 Missing components are excluded and remaining weights renormalized; coverage is shown per
 card. The shortlist uses the top 3 by score before cost confirmation.
+
+### Destination scope
+
+`continent` and `country` are optional; both empty searches anywhere. Country names are
+canonicalised against an ISO country/continent table. For non-European choices the app uses
+bounded Google Flights lookups on a curated global list (46 airports), because Explore is
+cheapest-first and returns mostly nearby European destinations from a Milan origin. Europe
+keeps the Explore flow. A country without a curated airport returns an explicit no-results
+reason rather than a generic empty page.
+
+The card may also show an **alternative flight**: the cheapest direct itinerary if the
+provider returned one, otherwise the cheapest option with the fewest stops. The budget still
+uses the cheapest overall itinerary; the alternative is extra information, not a separate
+quote.
 
 ### Budget scope
 
@@ -202,17 +269,17 @@ living/meal costs researched with Tavily and only then claim a complete trip bud
 
 ```
 frontend/            Next.js 16 (App Router), TypeScript, Tailwind CSS 4, MapLibre GL
-  app/               page shell, layout, styles
-  components/        search/ranking panel, cards, shortlist table, weight controls, map
-  lib/               typed API client, scoring, formatting, response types
+  app/               pages: discovery, login, account, history, admin users
+  components/        auth provider/shell/header, search panel, cards, table, map
+  lib/               typed API client, server-side snapshot fetch, scoring, formatting, types
   scripts/           postinstall copy of the MapLibre worker
 backend/app/
-  api/               FastAPI routes
-  db.py              SQLAlchemy engine, cache table, SQLite cache backend
-  models/            Pydantic data contracts
+  api/               FastAPI routes: search, auth, admin users, history
+  db.py              SQLAlchemy engine, session dependency, cache table, SQLite cache backend
+  models/            SQLAlchemy ORM (users, sessions, history) + Pydantic data contracts
   providers/         fixture + SerpApi Explore/Flights/Hotels + Open-Meteo, HTTP/TTL helpers
-  services/          discovery, filters, scoring, shortlist costs, usage counter
-backend/tests/       pytest API, provider, cache, cost, scoring and filtering tests
+  services/          discovery, filters, scoring, shortlist costs, usage, auth, history
+backend/tests/       pytest API, provider, auth, history, cache, cost, scoring and filtering tests
 fixtures/            synthetic destination dataset
 docs/                plan, progress, verified provider contracts
 ```
@@ -235,9 +302,11 @@ npm run lint
 npm run build
 ```
 
-Current results: **46 backend tests**, typecheck/lint/build pass, and the production build is
-smoke-tested in headless Chrome in fixture and live modes, including the map, both budget
-scopes, hotel filters, shortlist comparison and local weight-slider re-rank. Details in
+Current results: **76 backend tests collected, 75 passing** (one pre-existing sandbox-blocked
+`tmp_path` case), `ruff`, `typecheck` and `lint` pass. `next build` compiles but its worker spawn
+is blocked by the current sandbox (`spawn EPERM`), so the production build and headless-browser
+smoke from earlier milestones were not re-run for this change. The auth, history, search and
+admin flows were smoke-tested against a live uvicorn process in fixture mode. Details in
 [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Provider and cost limits
@@ -253,14 +322,28 @@ scopes, hotel filters, shortlist comparison and local weight-slider re-rank. Det
 - No background paid searches, no automatic bookings, no automatic plan upgrades.
 
 Measured contracts and limits: [docs/PROVIDERS.md](docs/PROVIDERS.md).
+Flight-provider alternatives to SerpApi, compared: [docs/FLIGHT_PROVIDER_OPTIONS.md](docs/FLIGHT_PROVIDER_OPTIONS.md).
 
 ## Known limitations
 
+- **Accounts are local and single-role**: no email verification, invitations or
+  "forgot password" (an admin resets passwords); the login throttle is in-process and resets on
+  restart; no CSRF token (mutations are same-origin JSON with `SameSite=Lax` cookies). Set
+  `SESSION_COOKIE_SECURE=true` when served over HTTPS.
+- **Search history is a snapshot**: reopening does not refresh fares, weather or availability.
+  Each entry stores the full response JSON (capped at `HISTORY_MAX_PER_USER` per user); deleting
+  an account deletes its history.
 - **Fares are indicative** sample itineraries, not confirmed quotes; shortlisted fares are
   re-checked on the sample dates but availability, taxes and bags remain unverified.
-- **Budget scope is partial by design**: `flights` checks flight only; `flights_and_lodging`
-  checks flight + one lodging unit. Daily living/meal spending is missing, so no total is a
-  complete trip budget and "within" refers only to the selected scope.
+- **Destination coverage**: Europe uses Explore; other continents/countries use a curated
+  46-airport global list with date-specific Flights lookups, so coverage is narrower and a
+  country without a curated airport returns no results.
+- **Flight alternatives** come from the same Flights response and are not separately checked;
+  the budget still uses the cheapest overall itinerary.
+- **Budget scope is partial by design**: `flights` checks the confirmed flight only;
+  `flights_and_lodging` checks flight + one lodging unit, and only when hotel estimates are
+  requested (otherwise totals stay unknown). Daily living/meal spending is missing, so no
+  total is a complete trip budget and "within" refers only to the selected scope.
 - **Shortlist is 3**, not 5, to stay inside the 10-call per-run budget; there is no separate
   destination page or climate chart yet.
 - **Hotel filters** are limited to what Google Hotels exposes: rating thresholds 3.5/4.0/4.5,

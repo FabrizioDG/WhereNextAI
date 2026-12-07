@@ -89,7 +89,7 @@ class FakeClimate:
 
 
 def live_settings() -> Settings:
-    return Settings(data_mode="live", serpapi_key="test-key")
+    return Settings(data_mode="live", serpapi_key="test-key", hotel_estimates_enabled=True)
 
 
 def test_live_search_combines_discovery_climate_and_scoring():
@@ -220,7 +220,7 @@ def test_live_search_falls_back_to_flights_outside_explore_horizon():
     hotels = Hotels()
     response = asyncio.run(
         run_search(
-            build_request(),
+            build_request(include_hotels=True),
             live_settings(),
             discovery=BeyondHorizon(),
             climate=FakeClimate(),
@@ -248,6 +248,115 @@ def test_live_search_falls_back_to_flights_outside_explore_horizon():
     assert shortlisted
     assert all(candidate.cost is not None for candidate in shortlisted)
     assert all(candidate.cost.flight == 120 for candidate in shortlisted if candidate.cost)
+
+
+def test_disabled_hotels_skip_lodging_and_keep_flight_confirmation():
+    class Flights:
+        name = "serpapi_google_flights"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def confirm(self, **kwargs) -> FlightOffer:
+            self.calls += 1
+            return FlightOffer(
+                origin="MXP",
+                destination=kwargs["destination"].airport,
+                departure_date=kwargs["departure_date"],
+                return_date=kwargs["return_date"],
+                duration_minutes=165,
+                stops=0,
+                price=120,
+                party_size=kwargs["travelers"],
+                provider=self.name,
+                fetched_at=datetime.now(UTC),
+            )
+
+    class Hotels:
+        name = "serpapi_google_hotels"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def estimate(self, **kwargs) -> LodgingQuote:
+            self.calls += 1
+            raise AssertionError("hotel estimates must not run when disabled")
+
+    flights = Flights()
+    hotels = Hotels()
+    response = asyncio.run(
+        run_search(
+            build_request(include_hotels=True),
+            Settings(data_mode="live", serpapi_key="test-key", hotel_estimates_enabled=False),
+            discovery=FakeDiscovery(build_candidate()),
+            climate=FakeClimate(),
+            flights=flights,
+            hotels=hotels,
+        )
+    )
+
+    assert flights.calls == 1
+    assert hotels.calls == 0
+    assert "serpapi_google_hotels" not in response.meta.provider_calls_by_provider
+    assert response.meta.hotels_enabled is False
+    candidate = response.candidates[0]
+    assert candidate.cost is not None
+    assert candidate.cost.flight == 120
+    assert candidate.cost.lodging is None
+    assert candidate.cost.total_min is None
+    assert candidate.budget_verdict == "unknown"
+    assert any("HOTEL_ESTIMATES_ENABLED=false" in warning for warning in response.meta.warnings)
+
+
+def test_hotels_are_not_searched_unless_requested():
+    class Flights:
+        name = "serpapi_google_flights"
+        calls = 0
+
+        async def confirm(self, **kwargs) -> FlightOffer:
+            self.calls += 1
+            return FlightOffer(
+                origin="MXP",
+                destination=kwargs["destination"].airport,
+                departure_date=kwargs["departure_date"],
+                return_date=kwargs["return_date"],
+                duration_minutes=165,
+                stops=0,
+                price=120,
+                party_size=kwargs["travelers"],
+                provider=self.name,
+                fetched_at=datetime.now(UTC),
+            )
+
+    class Hotels:
+        name = "serpapi_google_hotels"
+        calls = 0
+
+        async def estimate(self, **kwargs) -> LodgingQuote:
+            self.calls += 1
+            raise AssertionError("hotel estimates must not run when not requested")
+
+    flights = Flights()
+    hotels = Hotels()
+    response = asyncio.run(
+        run_search(
+            build_request(),  # include_hotels defaults to false
+            live_settings(),  # server allows hotel estimates
+            discovery=FakeDiscovery(build_candidate()),
+            climate=FakeClimate(),
+            flights=flights,
+            hotels=hotels,
+        )
+    )
+
+    assert flights.calls == 1
+    assert hotels.calls == 0
+    assert response.meta.hotels_enabled is True
+    assert "serpapi_google_hotels" not in response.meta.provider_calls_by_provider
+    candidate = response.candidates[0]
+    assert candidate.cost is not None
+    assert candidate.cost.total_min is None
+    assert any("not requested" in warning for warning in response.meta.warnings)
 
 
 def test_live_search_without_key_raises_clear_error():

@@ -30,10 +30,27 @@ class Settings(BaseSettings):
 
     serpapi_key: SecretStr | None = None
     serpapi_monthly_cap: int = 250
+    # Operator kill-switch for hotel estimates. Hotels are only searched when this is true
+    # AND the request asks for them (`SearchRequest.include_hotels`), which defaults to false
+    # so a search never spends SerpApi quota on lodging unless the user chose it.
+    hotel_estimates_enabled: bool = True
     tavily_api_key: SecretStr | None = None
     geoapify_api_key: SecretStr | None = None
 
     database_url: str = "sqlite:///./data/wherenext.db"
+
+    # Authentication. Sessions are opaque random tokens stored hashed in SQLite and
+    # carried in an HttpOnly, SameSite=Lax cookie.
+    session_cookie_name: str = "wherenext_session"
+    session_ttl_days: int = 7
+    # Keep false for local HTTP. Set true when the app is served over HTTPS.
+    session_cookie_secure: bool = False
+    # First-run bootstrap. If no admin exists yet, this account is created on startup.
+    # Change the password before sharing access to the app (or rotate it in the UI).
+    admin_email: str = "admin@wherenext.local"
+    admin_password: SecretStr = SecretStr("wherenext-admin")
+    # History retention per user: old entries beyond this count are pruned.
+    history_max_per_user: int = 100
 
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
