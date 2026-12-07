@@ -37,6 +37,20 @@ class Settings(BaseSettings):
     tavily_api_key: SecretStr | None = None
     geoapify_api_key: SecretStr | None = None
 
+    # Cost-of-living research for the "full" budget scope: one Tavily search plus one
+    # DeepSeek extraction per shortlisted destination, kept in SQLite and reused.
+    cost_research_enabled: bool = True
+    cost_research_ttl_days: int = 90
+    max_cost_research_destinations: int = 3
+    # Alternative queries tried per destination when the previous attempt yielded no usable
+    # daily/lodging range. Each extra attempt costs one Tavily search and one extraction.
+    cost_research_max_searches: int = 2
+
+    # Self-imposed usage ceilings shown in the header strip. They are engineering budgets,
+    # not provider-published limits (Tavily free tier is 1,000 credits/month).
+    tavily_monthly_cap: int = 1000
+    open_meteo_daily_request_cap: int = 10_000
+
     database_url: str = "sqlite:///./data/wherenext.db"
 
     # Authentication. Sessions are opaque random tokens stored hashed in SQLite and

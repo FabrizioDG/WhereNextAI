@@ -139,7 +139,11 @@ export default function HistoryPage() {
                     ? ` · ${item.shortlisted_count} shortlisted`
                     : ""}
                   {` · budget ${item.budget_per_person_eur} € pp (${
-                    item.budget_scope === "flights" ? "flights" : "flights + lodging"
+                    item.budget_scope === "flights"
+                      ? "flights"
+                      : item.budget_scope === "full"
+                        ? "full trip"
+                        : "flights + lodging"
                   })`}
                 </p>
                 <p className="mt-1 text-xs text-stone-600">

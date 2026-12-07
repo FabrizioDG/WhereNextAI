@@ -1,0 +1,126 @@
+{
+  "source": "Synthetic fixture cost ranges for demo mode; not researched, not quotes.",
+  "currency": "EUR",
+  "generated_at": "2026-12-07T00:00:00Z",
+  "destinations": {
+    "lisbon-pt": {
+      "daily_min": 45,
+      "daily_max": 75,
+      "lodging_min": 70,
+      "lodging_max": 120,
+      "basis": "meals, local transport, attractions"
+    },
+    "porto-pt": {
+      "daily_min": 40,
+      "daily_max": 70,
+      "lodging_min": 60,
+      "lodging_max": 105,
+      "basis": "meals, local transport, attractions"
+    },
+    "barcelona-es": {
+      "daily_min": 55,
+      "daily_max": 90,
+      "lodging_min": 85,
+      "lodging_max": 150,
+      "basis": "meals, local transport, attractions"
+    },
+    "madrid-es": {
+      "daily_min": 50,
+      "daily_max": 85,
+      "lodging_min": 75,
+      "lodging_max": 130,
+      "basis": "meals, local transport, attractions"
+    },
+    "seville-es": {
+      "daily_min": 45,
+      "daily_max": 80,
+      "lodging_min": 65,
+      "lodging_max": 115,
+      "basis": "meals, local transport, attractions"
+    },
+    "athens-gr": {
+      "daily_min": 45,
+      "daily_max": 75,
+      "lodging_min": 65,
+      "lodging_max": 115,
+      "basis": "meals, local transport, attractions"
+    },
+    "budapest-hu": {
+      "daily_min": 35,
+      "daily_max": 60,
+      "lodging_min": 50,
+      "lodging_max": 90,
+      "basis": "meals, local transport, attractions"
+    },
+    "prague-cz": {
+      "daily_min": 40,
+      "daily_max": 70,
+      "lodging_min": 60,
+      "lodging_max": 110,
+      "basis": "meals, local transport, attractions"
+    },
+    "krakow-pl": {
+      "daily_min": 30,
+      "daily_max": 55,
+      "lodging_min": 45,
+      "lodging_max": 80,
+      "basis": "meals, local transport, attractions"
+    },
+    "marrakech-ma": {
+      "daily_min": 30,
+      "daily_max": 60,
+      "lodging_min": 40,
+      "lodging_max": 90,
+      "basis": "meals, local transport, attractions"
+    },
+    "istanbul-tr": {
+      "daily_min": 30,
+      "daily_max": 55,
+      "lodging_min": 45,
+      "lodging_max": 90,
+      "basis": "meals, local transport, attractions"
+    },
+    "tbilisi-ge": {
+      "daily_min": 25,
+      "daily_max": 50,
+      "lodging_min": 35,
+      "lodging_max": 70,
+      "basis": "meals, local transport, attractions"
+    },
+    "batumi-ge": {
+      "daily_min": 25,
+      "daily_max": 45,
+      "lodging_min": 35,
+      "lodging_max": 65,
+      "basis": "meals, local transport, attractions"
+    },
+    "palermo-it": {
+      "daily_min": 45,
+      "daily_max": 75,
+      "lodging_min": 65,
+      "lodging_max": 110,
+      "basis": "meals, local transport, attractions"
+    },
+    "malta-mt": {
+      "daily_min": 50,
+      "daily_max": 85,
+      "lodging_min": 80,
+      "lodging_max": 140,
+      "basis": "meals, local transport, attractions"
+    },
+    "madeira-pt": {
+      "daily_min": 40,
+      "daily_max": 70,
+      "lodging_min": 60,
+      "lodging_max": 110,
+      "basis": "meals, local transport, attractions"
+    },
+    "kotor-me": {
+      "daily_min": 35,
+      "daily_max": 65,
+      "lodging_min": 45,
+      "lodging_max": 90,
+      "basis": "meals, local transport, attractions"
+    }
+  }
+}

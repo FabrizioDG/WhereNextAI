@@ -10,10 +10,10 @@ demand. It is not a booking platform and it does not sell tours.
 Success = a fresh clone runs in fixture mode with no keys, and live mode works with the
 user's own keys, while the UI always separates measured data, estimates and unknowns.
 
-**Status (2026-12-07): P0, P1 and the P2 core are implemented and verified live, including
-selectable budget scopes, hotel filters, destination targeting and flight alternatives.
-P2c adds local accounts, admin sign-in management and per-user search history. P2 detail
-pages/charts and the Tavily-based daily spending scope remain.**
+**Status (2026-12-07): P0–P2, P2b (full-trip researched costs + climate preferences/series) and
+P2c (accounts, admin, search history) are implemented and verified live. Destination detail
+pages, occupancy handling, Alembic migrations, evaluated fixtures and deep research/chat
+remain.**
 
 ## Milestones
 
@@ -21,7 +21,8 @@ pages/charts and the Tavily-based daily spending scope remain.**
 |---|---|---|
 | **P0** ✅ | Provider contract spike, repo scaffold, fixture dataset, Pydantic schemas, README, one UI→API round trip | Fixture search returns schema-valid candidates in the browser; backend tests, lint, typecheck and build pass |
 | **P1** ✅ | SerpApi Explore discovery + Open-Meteo climate, deterministic ranking, result cards, MapLibre map, local weight sliders | Live search works with the user's keys; filters and scoring are deterministic and tested; all missing data labelled |
-| **P2** 🔶 | Flights/hotel confirmation for the shortlist, known-cost comparison, SQLite cache; destination detail page/charts still open | Per-person round-trip costs are consistent and clearly marked complete/partial/unknown |
+| **P2** 🔶 | Flights/hotel confirmation for the shortlist, known-cost comparison, SQLite cache; destination detail page still open | Per-person round-trip costs are consistent and clearly marked complete/partial/unknown |
+| **P2b** ✅ | Full-trip cost research (Tavily + DeepSeek + ECB rates), stored and reused; 12-month climate series and preference-aware scoring | Estimates are ranges with sources and confidence; fixture mode works without keys; budget full scope with honest verdicts |
 | **P2c** ✅ | Local accounts, cookie sessions, admin user management, per-user search history with stored snapshots | Login required; admin CRUD; history reopen without provider calls and without leaking other users' entries |
 | **P3** | LangGraph + Tavily deep research with SSE progress, citations and events; bounded contextual chat | Research report cites stored evidence; invalid citations are rejected; chat cannot spend freely |
 | **P4** | Evaluation suite (20–50 fixture cases), traces, failure handling, reproducible demo, deployment docs | Measured results published; known gaps documented; portfolio MVP complete |
@@ -80,15 +81,11 @@ pages/charts and the Tavily-based daily spending scope remain.**
 
 ### P2 remaining
 
-1. Destination detail pages with climate charts (monthly series, not just the departure
-   month) and full cost breakdown.
-2. **Future budget scope (P3)**: research average daily living/meal costs per destination and
-   travel month through Tavily, then compare flight + lodging + daily spending × nights.
-   Only after cited evidence exists can the app claim a complete trip budget.
-3. Occupancy edge cases (multiple rooms, children) and taxes-included hotel rates.
-4. Expand the global curated list or find a provider that supports region discovery without
+1. Destination detail pages with the monthly climate chart and full cost breakdown.
+2. Occupancy edge cases (multiple rooms, children) and taxes-included hotel rates.
+3. Expand the global curated list or find a provider that supports region discovery without
    relying on a finite airport list.
-5. Alembic migrations instead of `create_all` when the schema evolves beyond the cache table.
+4. Alembic migrations instead of `create_all` when the schema evolves beyond the cache table.
 
 ## Architecture decisions
 
@@ -124,8 +121,8 @@ Verified contracts and measured live behavior are in [PROVIDERS.md](PROVIDERS.md
   Taxes, fees, bags and availability remain unverified.
 - **Climate** uses Open-Meteo historical archive, three sample years for the departure month;
   the UI labels it historical, not forecast.
-- **Research, hotels and LLM** remain P2/P3; the Tavily, DeepSeek and Geoapify keys were
-  smoke-tested with one minimal call each so integration can start safely.
+- **Deep research, evidence extraction and contextual chat** remain P3; the Tavily/DeepSeek
+  clients, per-run caps and persisted cost research are already in place to reuse.
 
 ## Cost and reliability guardrails
 
@@ -144,8 +141,10 @@ Verified contracts and measured live behavior are in [PROVIDERS.md](PROVIDERS.md
    dates, not arbitrary dates.
 2. **Fare uncertainty**: party-total basis is measured, but taxes, fees, bags and live
    availability are not. Shortlisted fares are re-checked but still not booking guarantees.
-3. **Cost completeness**: daily spending is missing, so totals are known costs and budget
-   cannot be confirmed; only a conservative "already over" verdict is available.
+3. **Cost completeness**: full-trip totals combine a confirmed flight, one researched lodging
+   unit and researched daily spending; ranges can be wide, taxes/bags/fees may be missing, and
+   only the 3 shortlisted destinations are researched, so candidate ranking still excludes
+   budget.
 4. **Provider quotas** (SerpApi 250/month, Tavily 1,000 credits/month, Open-Meteo
    non-commercial) constrain demos; SQLite caching and fixture mode mitigate.
 5. **Model drift**: DeepSeek retired `deepseek-chat`/`deepseek-reasoner`; the app reads
@@ -178,15 +177,45 @@ a member; each account sees only its own history; reopening a snapshot reproduce
 results; disabling an account blocks its open session; `ruff`, `pytest`, `typecheck` and `lint`
 pass (the sandboxed `next build` remains blocked by `spawn EPERM`).
 
-## Next slice (P2b proposal)
+## P2b scope (implemented 2026-12-07)
 
-1. Destination detail pages with monthly climate series and Recharts charts.
-2. Daily spending ranges with a documented source; then `complete` costs and a real budget
-   filter/score.
-3. Occupancy and multi-room handling; taxes-included hotel rates.
-4. Alembic migration baseline for the SQLite schema.
-5. Evaluation fixtures for price freshness, stale cache, missing hotel, over-budget and
-   round-trip arithmetic.
+1. **Full-trip cost research**: for each shortlisted destination, a deterministic cascade of
+   Tavily basic searches (up to `COST_RESEARCH_MAX_SEARCHES`, default 2, retrying with a query
+   targeted at whichever range is still missing) and one DeepSeek JSON extraction per attempt
+   (thinking disabled, generous token ceiling) produce per-person daily spending and one
+   lodging unit per night, with sources and confidence. Ranges are converted to EUR with ECB
+   reference rates (Frankfurter, cached 24h). Results are stored in the `destination_costs`
+   table keyed by destination + month + prompt version and reused for `COST_RESEARCH_TTL_DAYS`
+   (90; partial results for 30 days), so Tavily is not paid for twice. Failures leave costs
+   `partial`/`unknown`; numbers are never invented.
+2. **`budget_scope: "full"`**: deterministic totals `flight + lodging + daily × nights`, range
+   verdicts (`within` only when the maximum fits, `over` only when the minimum does not,
+   `unknown` when the range straddles), card/table breakdown, sources and confidence. SerpApi
+   hotel quotes remain optional; when they are off, lodging is a research estimate.
+3. **Climate**: 12-month historical climatology for shortlisted destinations (one Open-Meteo
+   archive request, cached 180 days), a comfort strip with the best months and travel month on
+   the card, and deterministic preference tokens (mild/warm/hot/cool/dry) blended into the
+   climate score.
+4. **Fixture mode**: synthetic monthly climatology and cost ranges keep the full flow
+   demoable without keys; fixture warnings state that values are synthetic.
+5. **Caps**: max 3 researched destinations per search, Tavily and LLM calls counted in
+   `SearchMeta` (`tavily_calls`, `llm_calls`, `llm_tokens`), provider failures degrade one card
+   instead of failing the search.
+
+**Acceptance.** Live full-trip search returns complete ranges with sources for researched
+destinations and honest `unknown` otherwise; reopening history keeps the same estimates; a
+second search reuses stored research with zero Tavily calls; fixture mode shows synthetic
+complete ranges; `ruff`, `pytest`, `typecheck` and `lint` pass.
+
+## Next slice (P2d proposal)
+
+1. Destination detail pages with the monthly climate chart, full cost breakdown and sources.
+2. Occupancy and multi-room handling; taxes-included hotel rates; daily-cost FX as-of dates.
+3. Alembic migration baseline (cache, users, sessions, history, destination costs).
+4. Evaluation fixtures for price freshness, stale research, missing hotel/daily data,
+   over-budget ranges, round-trip arithmetic and climate preference scoring.
+5. Optional: country-level cost prior so the budget weight can influence the initial ranking
+   instead of only the 3-destination shortlist.
 
 ## Deferred improvement — adaptive destination profiling (after P0–P4)
 

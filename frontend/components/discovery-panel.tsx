@@ -44,7 +44,24 @@ const PROVIDER_LABELS: Record<string, string> = {
   serpapi_google_travel_explore: "SerpApi",
   open_meteo_historical: "Open-Meteo",
   fixture: "fixture",
+  tavily_search: "Tavily",
+  deepseek_chat: "DeepSeek",
 };
+
+const CLIMATE_OPTIONS: { value: string; label: string; tokens: string[] }[] = [
+  { value: "", label: "No preference", tokens: [] },
+  { value: "mild", label: "Mild (around 21 °C)", tokens: ["mild"] },
+  { value: "warm_dry", label: "Warm and dry", tokens: ["warm", "dry"] },
+  { value: "hot", label: "Hot (around 32 °C)", tokens: ["hot"] },
+  { value: "cool_dry", label: "Cool and dry", tokens: ["cool", "dry"] },
+];
+
+function climateKey(tokens: string[]): string {
+  const key = [...tokens].sort().join(",");
+  return (
+    CLIMATE_OPTIONS.find((option) => [...option.tokens].sort().join(",") === key)?.value ?? ""
+  );
+}
 
 function Field({
   label,
@@ -97,6 +114,9 @@ export function DiscoveryPanel({
     (initialRequest?.continent as Continent | null | undefined) ?? "",
   );
   const [country, setCountry] = useState(initialRequest?.country ?? "");
+  const [climatePreference, setClimatePreference] = useState(
+    climateKey(initialRequest?.climate_preferences ?? []),
+  );
 
   // The server decides whether hotel estimates are enabled; a disabled server must not
   // offer a lodging budget scope that it would never fulfil.
@@ -110,9 +130,6 @@ export function DiscoveryPanel({
         setHotelsEnabled(health.hotels_enabled);
         if (!health.hotels_enabled) {
           setIncludeHotels(false);
-          setBudgetScope((current) =>
-            current === "flights_and_lodging" ? "flights" : current,
-          );
         }
       })
       .catch(() => {
@@ -152,6 +169,8 @@ export function DiscoveryPanel({
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
     const minRating = String(formData.get("hotel_min_rating") ?? "");
+    const climateTokens =
+      CLIMATE_OPTIONS.find((option) => option.value === climatePreference)?.tokens ?? [];
     const payload: SearchRequest = {
       origin_airports: String(formData.get("origins") ?? "")
         .split(",")
@@ -177,7 +196,7 @@ export function DiscoveryPanel({
         .split(",")
         .map((interest) => interest.trim())
         .filter(Boolean),
-      climate_preferences: [],
+      climate_preferences: climateTokens,
       weight_config: weights,
     };
 
@@ -197,6 +216,8 @@ export function DiscoveryPanel({
       setError(err instanceof Error ? err.message : "Search failed");
     } finally {
       setPending(false);
+      // Provider counters may have changed even when the search failed.
+      window.dispatchEvent(new Event("wherenext:usage-changed"));
     }
   }
 
@@ -324,24 +345,18 @@ export function DiscoveryPanel({
             />
           </Field>
           <Field
-            label="Hotel estimates"
+            label="SerpApi hotel quotes"
             hint={
               hotelsEnabled === false
                 ? "Disabled on this server (HOTEL_ESTIMATES_ENABLED=false)."
-                : "Adds one SerpApi search per shortlisted destination."
+                : "Optional quote. Without it, lodging is estimated from research when the budget includes it."
             }
           >
             <label className="mt-1.5 flex items-center gap-2 rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-300">
               <input
                 type="checkbox"
                 checked={includeHotels}
-                onChange={(event) => {
-                  const checked = event.target.checked;
-                  setIncludeHotels(checked);
-                  if (!checked) {
-                    setBudgetScope("flights");
-                  }
-                }}
+                onChange={(event) => setIncludeHotels(event.target.checked)}
                 disabled={hotelsEnabled === false}
                 className="h-3.5 w-3.5 accent-emerald-400"
               />
@@ -351,9 +366,11 @@ export function DiscoveryPanel({
           <Field
             label="Budget covers"
             hint={
-              includeHotels
-                ? "What the cap is compared with"
-                : "Enable hotel estimates to compare flights + lodging"
+              budgetScope === "full"
+                ? "Adds up to 2 Tavily searches + LLM extractions per shortlisted destination, cached 90 days."
+                : budgetScope === "flights_and_lodging" && !includeHotels
+                  ? "Lodging will be a research estimate; daily spending excluded."
+                  : "What the cap is compared with"
             }
           >
             <select
@@ -362,10 +379,26 @@ export function DiscoveryPanel({
               onChange={(event) => setBudgetScope(event.target.value as BudgetScope)}
               className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
             >
-              {includeHotels ? (
-                <option value="flights_and_lodging">Flights + lodging</option>
-              ) : null}
               <option value="flights">Flights only</option>
+              <option value="flights_and_lodging">Flights + lodging</option>
+              <option value="full">Full trip (incl. daily spending)</option>
+            </select>
+          </Field>
+          <Field
+            label="Climate preference"
+            hint="Blended into the climate score; no extra provider calls."
+          >
+            <select
+              name="climate_preference"
+              value={climatePreference}
+              onChange={(event) => setClimatePreference(event.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-stone-700 bg-stone-950 px-3 py-2 text-sm text-stone-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-400/20"
+            >
+              {CLIMATE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
             </select>
           </Field>
           <Field label="Interests" hint="Comma separated" className="lg:col-span-2">
@@ -456,9 +489,13 @@ export function DiscoveryPanel({
         <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs leading-relaxed text-stone-600">
             {isLive
-              ? "Live mode: SerpApi Explore + Open-Meteo, bounded per run. Fares are indicative, not quotes."
+              ? `Live mode: SerpApi Explore + Open-Meteo, bounded per run. Fares are indicative, not quotes.${
+                  budgetScope === "full"
+                    ? " Full-trip estimates add up to 6 Tavily searches + 5 LLM calls, cached 90 days."
+                    : ""
+                }`
               : response
-                ? "Fixture mode: no provider calls, synthetic fares."
+                ? "Fixture mode: no provider calls, synthetic fares and cost ranges."
                 : "Live or fixture mode is set by DATA_MODE on the server. Live mode can take ~20 seconds."}
           </p>
           <button
@@ -598,6 +635,9 @@ export function DiscoveryPanel({
                 )}
                 {response.meta.serpapi_monthly_used !== null
                   ? ` SerpApi searches this month: ${response.meta.serpapi_monthly_used}.`
+                  : ""}
+                {response.meta.llm_calls > 0
+                  ? ` Cost research: ${response.meta.tavily_calls} Tavily, ${response.meta.llm_calls} LLM calls (${response.meta.llm_tokens} tokens).`
                   : ""}
               </li>
             </ul>

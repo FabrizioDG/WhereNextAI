@@ -4,12 +4,13 @@ Personal travel discovery and intelligence. Given your departure airports, flexi
 trip length, budget and interests, WhereNext suggests where to go next — and is explicit
 about what is measured, estimated or still unknown.
 
-**Status: P2 core complete, plus local accounts and search history.** Live discovery, historical
-climate, deterministic ranking, shortlist fare/hotel confirmation, selectable budget scope,
-known-cost comparison, MapLibre map, a persistent SQLite cache and a far-window Google Flights
-fallback work end-to-end. Sign-in is required: every account has its own search history and an
-administrator manages accounts. Destination detail pages, climate charts, daily living/meal costs
-and deep research/chat remain (see [docs/PLAN.md](docs/PLAN.md)).
+**Status: P2 core and P2b complete.** Live discovery, historical climate, deterministic
+ranking, shortlist fare/hotel confirmation, selectable budget scope, full-trip cost research
+(Tavily + DeepSeek + ECB rates), 12-month climate with preferences, MapLibre map, a persistent
+SQLite cache and a far-window Google Flights fallback work end-to-end. Sign-in is required:
+every account has its own search history and an administrator manages accounts. Destination
+detail pages, occupancy handling, Alembic migrations and the evaluation suite remain (see
+[docs/PLAN.md](docs/PLAN.md)).
 
 ![WhereNext AI live results with map, shortlist comparison and ranked cards](docs/screenshot-p2-live.png)
 
@@ -51,6 +52,23 @@ Continent/country targeting, example Japan (curated Flights fallback):
   - MapLibre map and a comparison table.
 - **Local weight sliders**: changing weights re-ranks candidates in the browser without any
   API call.
+- **Full-trip budget**: the third budget scope estimates flight + one lodging unit + daily
+  spending (meals, local transport, attractions). Daily spending and research lodging come
+  from a deterministic Tavily query cascade + one DeepSeek extraction per attempt (max 3
+  destinations, `COST_RESEARCH_MAX_SEARCHES` attempts each, default 2), converted to EUR with
+  ECB reference rates and stored in SQLite for 90 days (partial results for 30). If the first
+  query yields no usable ranges, the next one targets what is still missing. Results show
+  min–max ranges, confidence, sources and explicit `complete`/`partial`/`unknown`
+  completeness. With SerpApi hotel quotes on, lodging is quoted and only daily spending is
+  researched; with them off, lodging is also a research estimate.
+- **Climate preferences and 12-month climatology**: a preference selector (mild / warm and
+  dry / hot / cool and dry) is blended into the climate score, and shortlisted cards show a
+  12-month comfort strip with the best months and the travel month highlighted. Both use the
+  existing Open-Meteo historical cache and add one archive request per shortlisted destination.
+- **Usage strip**: a thin bar under the header shows this month's SerpApi searches, Tavily
+  credits and today's Open-Meteo requests against configurable self-imposed caps, plus the
+  **DeepSeek account balance** from the official `GET /user/balance` endpoint (account-wide,
+  includes other tools; the API does not expose total spend). It refreshes after each search.
 - **Accounts and sessions**: email/password sign-in with scrypt password hashes, HttpOnly
   session cookies, an admin bootstrap on first start, and an admin page to create accounts,
   promote/demote admins, disable access, reset passwords and delete users. Members edit their
@@ -63,8 +81,8 @@ Continent/country targeting, example Japan (curated Flights fallback):
 - **Transparency**: score coverage, filter counts, provider calls, SerpApi monthly usage,
   timestamps, limitations and "what this does not tell you".
 
-Not implemented yet: destination detail pages with monthly climate charts, daily
-living/meal costs (future Tavily research), a complete trip budget, deep research and chat.
+Not implemented yet: destination detail pages, occupancy/multi-room handling, Alembic
+migrations, the evaluation suite, deep research and chat.
 
 ## Quickstart (fixture mode)
 
@@ -109,6 +127,9 @@ DEEPSEEK_API_KEY=
 DEEPSEEK_BASE_URL=https://api.deepseek.com
 DEEPSEEK_MODEL=deepseek-flash
 TAVILY_API_KEY=
+COST_RESEARCH_ENABLED=true
+COST_RESEARCH_TTL_DAYS=90
+MAX_COST_RESEARCH_DESTINATIONS=3
 GEOAPIFY_API_KEY=
 DATABASE_URL=sqlite:///./data/wherenext.db
 ```
@@ -148,7 +169,13 @@ searches for the same destination/month/year tuple make **zero** Open-Meteo call
 | `SERPAPI_KEY` | Explore, Flights, Hotels | empty |
 | `SERPAPI_MONTHLY_CAP` | Self-imposed monthly search cap | `250` |
 | `HOTEL_ESTIMATES_ENABLED` | Operator kill-switch for Google Hotels estimates | `true` |
-| `TAVILY_API_KEY` | Deep research search/extract (P3) | empty |
+| `TAVILY_API_KEY` | Deep research search/extract (P3) and full-trip cost research | empty |
+| `COST_RESEARCH_ENABLED` | Operator kill-switch for Tavily/DeepSeek cost research | `true` |
+| `COST_RESEARCH_TTL_DAYS` | Reuse researched costs for this many days before refreshing | `90` |
+| `MAX_COST_RESEARCH_DESTINATIONS` | Destinations researched per search | `3` |
+| `COST_RESEARCH_MAX_SEARCHES` | Tavily queries tried per destination when data is missing | `2` |
+| `TAVILY_MONTHLY_CAP` | Self-imposed Tavily credit ceiling for the header strip | `1000` |
+| `OPEN_METEO_DAILY_REQUEST_CAP` | Approximate Open-Meteo request ceiling for the strip | `10000` |
 | `DEEPSEEK_API_KEY` | LLM extraction, synthesis, chat (P3) | empty |
 | `DEEPSEEK_BASE_URL` | OpenAI-compatible base URL | `https://api.deepseek.com` |
 | `DEEPSEEK_MODEL` | Current model ID | `deepseek-flash` |
@@ -170,6 +197,7 @@ All endpoints except `GET /api/health` and `POST /api/auth/login` require the se
 | `GET /api/auth/me` | Current user (`401` when signed out) |
 | `PATCH /api/auth/me` | Display name and/or password (current password required) |
 | `GET /api/history` | Paginated summaries of the caller's saved searches |
+| `GET /api/usage` | Provider counters against caps, plus the DeepSeek account balance |
 | `GET /api/history/{id}` | Stored request + full response snapshot (`404` for other users) |
 | `DELETE /api/history/{id}` | Delete one stored search |
 | `GET /api/admin/users` | Admin: accounts with per-user search counts |
@@ -207,9 +235,11 @@ All endpoints except `GET /api/health` and `POST /api/auth/login` require the se
 ```
 
 Response: `mode`, `generated_at`, `candidates[]` (destination, flight, alternative flight,
-climate, cost, score, component scores, coverage, shortlist flag, budget verdict, warnings)
-and `meta` (shortlist IDs, budget scope, hotel capability, provider calls by provider, SerpApi
-monthly usage, filter counts, warnings).
+climate, 12-month `monthly_climate`, cost, score, component scores, coverage, shortlist flag,
+budget verdict, warnings) and `meta` (shortlist IDs, budget scope, hotel capability, provider
+calls by provider, Tavily/LLM call and token counts, SerpApi monthly usage, filter counts,
+warnings). For `budget_scope=full`, `cost` carries `daily_spending_min/max`, the basis and
+sources, lodging ranges and source, `research_confidence`, range totals and `completeness`.
 
 Validation: dates ordered, min nights fit in the window, departure not in the past, max
 flight time positive, at least one positive weight.
@@ -223,7 +253,7 @@ Default weights: budget 35%, climate 25%, interests 20%, logistics 10%, context 
 | Climate | historical high/low and wet-day fraction vs a comfort heuristic (ideal daily high 24 °C) |
 | Interests | overlap between requested interests and curated airport profiles |
 | Logistics | flight duration relative to the max, plus stops |
-| Budget | **unknown until total costs exist (P2b)** |
+| Budget | **estimated for the shortlist only**, from researched full-trip ranges (P2b); still unknown for the 10–30 candidate ranking |
 | Context | **unknown until research evidence exists (P3)** |
 
 Missing components are excluded and remaining weights renormalized; coverage is shown per
@@ -249,21 +279,29 @@ quote.
 
 | Scope | Budget check | Lodging fetched? |
 |---|---|---|
-| `flights_and_lodging` (default) | confirmed round-trip flight + one lodging unit ÷ travellers | yes, with optional rating/free-cancellation filters |
+| `flights_and_lodging` (default) | confirmed round-trip flight + one lodging unit ÷ travellers | SerpApi when requested, otherwise a research estimate |
 | `flights` | confirmed round-trip flight only | no (shortlist costs flight only) |
+| `full` | flight + lodging + daily spending (researcher ranges) | SerpApi when requested, otherwise a research estimate |
 
-Flights above the budget are filtered at discovery in both scopes. In
-`flights_and_lodging`, a shortlisted candidate whose known total exceeds the budget is
-removed from the shortlist with a warning. Verdicts are `within`, `over` or `unknown`:
+Flights above the budget are filtered at discovery in every scope. A shortlisted candidate
+whose estimated minimum exceeds the budget is removed with a warning. The full-trip verdict is
+range-aware: `within` when the estimated maximum fits, `over` when the estimated minimum does
+not, `unknown` when the range straddles the cap.
 
 ```
 flights:             known total = flight per person
 flights_and_lodging: known total = flight + (one accommodation unit ÷ travellers)
+full:                estimated total = flight + lodging + (daily spending × nights)
 ```
 
-Daily spending is **not** included. `within` means within the selected scope, not within the
-full trip cost; the UI labels it accordingly. A future third scope will add daily
-living/meal costs researched with Tavily and only then claim a complete trip budget.
+`within` for `flights`/`flights_and_lodging` means within known costs only; the full-trip scope
+is the one that compares the whole holiday estimate. Research costs are persisted in the
+`destination_costs` table (destination + travel month + prompt version) and reused for
+`COST_RESEARCH_TTL_DAYS`; the response marks research reuse and failures as warnings.
+Estimates are ranges with sources and confidence, never quotes, and taxes/bags may be missing.
+The initial 10–30 candidate ranking still scores only climate/interests/logistics: researching
+costs for every candidate would cost too many Tavily credits, so the full-trip cap applies to
+the shortlist (and the flight cap to discovery).
 
 ## Architecture
 
@@ -276,11 +314,11 @@ frontend/            Next.js 16 (App Router), TypeScript, Tailwind CSS 4, MapLib
 backend/app/
   api/               FastAPI routes: search, auth, admin users, history
   db.py              SQLAlchemy engine, session dependency, cache table, SQLite cache backend
-  models/            SQLAlchemy ORM (users, sessions, history) + Pydantic data contracts
-  providers/         fixture + SerpApi Explore/Flights/Hotels + Open-Meteo, HTTP/TTL helpers
-  services/          discovery, filters, scoring, shortlist costs, usage, auth, history
-backend/tests/       pytest API, provider, auth, history, cache, cost, scoring and filtering tests
-fixtures/            synthetic destination dataset
+  models/            SQLAlchemy ORM (users, sessions, history, destination costs) + Pydantic contracts
+  providers/         fixture, SerpApi, Open-Meteo, Tavily, DeepSeek, Frankfurter, HTTP/TTL helpers
+  services/          discovery, filters, scoring, shortlist costs, cost research, climate, auth, history
+backend/tests/       pytest API, provider, auth, history, cost, climate, cache, scoring tests
+fixtures/            synthetic destinations, cost ranges and country tables
 docs/                plan, progress, verified provider contracts
 ```
 
@@ -302,12 +340,12 @@ npm run lint
 npm run build
 ```
 
-Current results: **76 backend tests collected, 75 passing** (one pre-existing sandbox-blocked
+Current results: **98 backend tests collected, 97 passing** (one pre-existing sandbox-blocked
 `tmp_path` case), `ruff`, `typecheck` and `lint` pass. `next build` compiles but its worker spawn
 is blocked by the current sandbox (`spawn EPERM`), so the production build and headless-browser
-smoke from earlier milestones were not re-run for this change. The auth, history, search and
-admin flows were smoke-tested against a live uvicorn process in fixture mode. Details in
-[docs/PROGRESS.md](docs/PROGRESS.md).
+smoke from earlier milestones were not re-run for this change. Auth, history, full-trip cost
+research and monthly climate were smoke-tested against a live uvicorn process and live
+Tavily/DeepSeek/Open-Meteo calls. Details in [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Provider and cost limits
 
@@ -315,9 +353,17 @@ admin flows were smoke-tested against a live uvicorn process in fixture mode. De
   `data/usage/serpapi.json` and the app stops at `SERPAPI_MONTHLY_CAP`. Identical requests
   are served from SQLite for 1h (Explore/Flights) or 6h (Hotels).
 - **Open-Meteo**: free non-commercial tier, 10,000 weighted calls/day; historical summaries
-  cached 180 days.
-- **Tavily**: 1,000 credits/month; not used yet (key verified with one call).
-- **DeepSeek**: paid per token; not used yet (key verified with 42 tokens).
+  cached 180 days; the 12-month climatology adds one archive request per shortlisted
+  destination, cached 180 days.
+- **Tavily**: free 1,000 credits/month. Full-trip cost research uses up to
+  `COST_RESEARCH_MAX_SEARCHES` basic searches (1 credit each, default 2) per uncached
+  destination, max 3 destinations per search; results are stored in SQLite for 90 days, so
+  repeat searches cost no Tavily credits.
+- **DeepSeek**: paid per token (`deepseek-flash`). Cost research uses at most one extraction
+  per search attempt (default cap 5 LLM calls per search run, output ceiling 2,000 tokens,
+  thinking disabled). Tariffs are not converted into a displayed cost estimate yet.
+- **Frankfurter (ECB)**: free, no key; one rate request per non-EUR currency per day, cached
+  24h.
 - **Geoapify**: 3,000 credits/day; optional, verified with one geocode call, not used yet.
 - No background paid searches, no automatic bookings, no automatic plan upgrades.
 
@@ -340,16 +386,26 @@ Flight-provider alternatives to SerpApi, compared: [docs/FLIGHT_PROVIDER_OPTIONS
   country without a curated airport returns no results.
 - **Flight alternatives** come from the same Flights response and are not separately checked;
   the budget still uses the cheapest overall itinerary.
-- **Budget scope is partial by design**: `flights` checks the confirmed flight only;
-  `flights_and_lodging` checks flight + one lodging unit, and only when hotel estimates are
-  requested (otherwise totals stay unknown). Daily living/meal spending is missing, so no
-  total is a complete trip budget and "within" refers only to the selected scope.
-- **Shortlist is 3**, not 5, to stay inside the 10-call per-run budget; there is no separate
-  destination page or climate chart yet.
+- **Full-trip estimates are researched ranges, not quotes**: daily spending and
+  research lodging come from web snippets and an LLM extraction, can be wide or stale, and
+  carry `low`/`medium`/`high` confidence plus sources. Exactly one lodging unit is assumed;
+  taxes, fees, bags and incidentals may be missing. When research fails, totals stay
+  `partial`/`unknown` instead of being guessed. The initial candidate ranking still cannot
+  score budget (only the 3 researched destinations). There is no monthly Tavily/DeepSeek
+  quota counter yet — only the per-run caps (3 destinations ×
+  `COST_RESEARCH_MAX_SEARCHES`, plus the LLM call limit). Research queries contain the
+  destination, country and month, never personal data.
+- **Usage is partly account-wide**: the official DeepSeek API exposes only
+  `GET /user/balance`, not total spend; the dashboard total includes other tools (such as the
+  coding harness). The strip shows that balance; DeepSeek token counts remain per-search
+  diagnostics in the results, not a monthly counter. Open-Meteo quotas are weighted, while the
+  strip counts HTTP requests and marks that figure approximate.
+- **Shortlist is 3**, not 5, to stay inside the per-run provider budget; there is no separate
+  destination page yet (the 12-month climate strip lives on the cards).
 - **Hotel filters** are limited to what Google Hotels exposes: rating thresholds 3.5/4.0/4.5,
   free cancellation and hotels-only vs rentals. Room capacity and taxes are not verified.
-- **Climate is a historical monthly average** for the departure month using a comfort
-  heuristic; climate preferences are not interpreted.
+- **Climate**: monthly values are historical averages, not forecasts; the preference tokens are
+  a small fixed vocabulary (mild/warm/hot/cool/dry) and unknown tokens are ignored.
 - **Interest coverage is partial**: only 17 curated airport profiles; other destinations show
   "No interest profile" and lower coverage.
 - **Occupancy**: one lodging unit for the party; multiple rooms/children are not modelled.

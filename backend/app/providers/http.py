@@ -12,18 +12,23 @@ class ProviderError(RuntimeError):
     """An external provider failed or returned an unusable response."""
 
 
-async def get_json(
+async def _request_json(
     client: httpx.AsyncClient,
+    method: str,
     url: str,
-    params: dict[str, Any],
     *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    json_body: dict[str, Any] | None = None,
     timeout: float = 30,
 ) -> dict[str, Any]:
-    """GET JSON with one bounded retry for rate limits and transient server errors."""
+    """JSON request with one bounded retry for rate limits and transient server errors."""
     last_error: str = "unknown error"
     for attempt in range(MAX_RETRIES + 1):
         try:
-            response = await client.get(url, params=params, timeout=timeout)
+            response = await client.request(
+                method, url, params=params, headers=headers, json=json_body, timeout=timeout
+            )
         except httpx.HTTPError as exc:
             last_error = str(exc)
             if attempt < MAX_RETRIES:
@@ -54,3 +59,29 @@ async def get_json(
         return payload
 
     raise ProviderError(last_error)
+
+
+async def get_json(
+    client: httpx.AsyncClient,
+    url: str,
+    params: dict[str, Any],
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 30,
+) -> dict[str, Any]:
+    return await _request_json(
+        client, "GET", url, params=params, headers=headers, timeout=timeout
+    )
+
+
+async def post_json(
+    client: httpx.AsyncClient,
+    url: str,
+    json_body: dict[str, Any],
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 60,
+) -> dict[str, Any]:
+    return await _request_json(
+        client, "POST", url, json_body=json_body, headers=headers, timeout=timeout
+    )

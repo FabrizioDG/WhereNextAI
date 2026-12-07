@@ -5,6 +5,7 @@ import { useEffect, type ReactNode } from "react";
 
 import { AppHeader } from "@/components/app-header";
 import { useAuth } from "@/components/auth-provider";
+import { UsageStrip } from "@/components/usage-strip";
 
 /**
  * Client-side gate for the whole app. The backend enforces authentication on every
@@ -46,6 +47,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <>
       <AppHeader />
+      <UsageStrip />
       {children}
     </>
   );

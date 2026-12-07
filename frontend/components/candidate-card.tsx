@@ -1,6 +1,7 @@
+import { ClimateStrip } from "@/components/climate-strip";
 import type { BudgetScope, ClimateSummary } from "@/lib/types";
 import type { RankedCandidate } from "@/lib/scoring";
-import { formatDate, formatDateTime, formatPrice } from "@/lib/format";
+import { formatDate, formatDateTime, formatPrice, formatRange } from "@/lib/format";
 
 function formatDuration(minutes: number): string {
   const hours = Math.floor(minutes / 60);
@@ -95,6 +96,12 @@ export function CandidateCard({
           <p className="text-[9px] uppercase tracking-wider text-stone-600">Climate</p>
           <p className="mt-1 text-sm text-stone-200">{climateView.main}</p>
           <p className="mt-0.5 text-[10px] leading-snug text-stone-500">{climateView.detail}</p>
+          {candidate.monthly_climate && candidate.monthly_climate.length === 12 ? (
+            <ClimateStrip
+              months={candidate.monthly_climate}
+              travelMonth={flight ? Number(flight.departure_date.slice(5, 7)) : null}
+            />
+          ) : null}
           <a
             href="https://open-meteo.com/"
             target="_blank"
@@ -132,35 +139,68 @@ export function CandidateCard({
         <div className="mt-3 rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-3">
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-[9px] uppercase tracking-wider text-emerald-300/80">
-              {budgetScope === "flights" ? "Flight cost / person" : "Known total / person"}
+              {budgetScope === "flights"
+                ? "Flight cost / person"
+                : budgetScope === "full"
+                  ? "Full-trip estimate / person"
+                  : "Known total / person"}
             </span>
             <span className="text-base font-semibold text-emerald-300">
-              {formatPrice(cost.total_min)}
+              {budgetScope === "flights"
+                ? formatPrice(cost.total_min)
+                : formatRange(cost.total_min, cost.total_max)}
             </span>
           </div>
           <p className="mt-1 text-[10px] leading-relaxed text-stone-500">
             flight {formatPrice(cost.flight)}
-            {cost.lodging !== null
-              ? ` + ${cost.nights ?? "?"} nights lodging ${formatPrice(cost.lodging)}${
-                  budgetScope === "flights" ? " (not in budget)" : ""
-                }`
+            {cost.lodging_min !== null
+              ? ` + ${cost.nights ?? "?"} nights lodging ${formatRange(
+                  cost.lodging_min,
+                  cost.lodging_max,
+                )} pp${
+                  cost.lodging_source === "research"
+                    ? " (research)"
+                    : cost.lodging_source === "fixture"
+                      ? " (fixture)"
+                      : ""
+                }${budgetScope === "flights" ? " (not in budget)" : ""}`
               : budgetScope === "flights"
                 ? " · lodging not included"
                 : " + lodging unavailable"}
+            {budgetScope === "full" && cost.daily_spending_min !== null
+              ? ` + ${formatRange(
+                  cost.daily_spending_min,
+                  cost.daily_spending_max,
+                )}/day pp`
+              : ""}
           </p>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
             <span className="text-[10px] text-stone-600">
               {budgetScope === "flights"
                 ? "daily spending also excluded"
-                : "daily spending, taxes, bags excluded"}
+                : budgetScope === "full"
+                  ? "range, not a quote · taxes and bags may be missing"
+                  : "daily spending, taxes, bags excluded"}
             </span>
             {candidate.budget_verdict === "over" ? (
               <span className="rounded-full border border-red-400/30 bg-red-400/10 px-2 py-0.5 text-[9px] text-red-300">
-                {budgetScope === "flights" ? "Over flight budget" : "Over known budget"}
+                {budgetScope === "flights"
+                  ? "Over flight budget"
+                  : budgetScope === "full"
+                    ? "Over full-trip budget"
+                    : "Over known budget"}
               </span>
             ) : candidate.budget_verdict === "within" ? (
               <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[9px] text-emerald-300">
-                {budgetScope === "flights" ? "Within flight budget" : "Within known budget"}
+                {budgetScope === "flights"
+                  ? "Within flight budget"
+                  : budgetScope === "full"
+                    ? "Within full-trip budget"
+                    : "Within known budget"}
+              </span>
+            ) : budgetScope === "full" && cost.total_min !== null ? (
+              <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[9px] text-amber-300">
+                Could exceed the cap
               </span>
             ) : (
               <span className="rounded-full border border-stone-700 px-2 py-0.5 text-[9px] text-stone-500">
@@ -168,9 +208,34 @@ export function CandidateCard({
               </span>
             )}
           </div>
+          {budgetScope === "full" && cost.daily_spending_basis ? (
+            <p className="mt-1 text-[9px] leading-relaxed text-stone-600">
+              {cost.daily_spending_basis}
+            </p>
+          ) : null}
+          {budgetScope === "full" && cost.daily_spending_sources.length > 0 ? (
+            <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[9px] text-stone-600">
+              <span>
+                research · confidence {cost.research_confidence ?? "—"} ·{" "}
+                {cost.daily_spending_sources.length} source
+                {cost.daily_spending_sources.length === 1 ? "" : "s"}
+              </span>
+              <a
+                href={cost.daily_spending_sources[0].url}
+                target="_blank"
+                rel="noreferrer"
+                className="underline underline-offset-2 hover:text-stone-400"
+              >
+                cost source ↗
+              </a>
+            </p>
+          ) : null}
           <p className="mt-1 text-[9px] text-stone-600">
-            flight checked {formatDateTime(flight?.fetched_at)} · hotel checked{" "}
+            flight checked {formatDateTime(flight?.fetched_at)} · lodging checked{" "}
             {formatDateTime(cost.lodging_fetched_at)}
+            {cost.daily_spending_fetched_at
+              ? ` · daily researched ${formatDateTime(cost.daily_spending_fetched_at)}`
+              : ""}
           </p>
         </div>
       ) : null}

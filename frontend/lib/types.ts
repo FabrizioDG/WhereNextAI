@@ -1,5 +1,5 @@
 export type DataMode = "fixture" | "live";
-export type BudgetScope = "flights" | "flights_and_lodging";
+export type BudgetScope = "flights" | "flights_and_lodging" | "full";
 
 export interface HotelPreferences {
   min_rating: 3.5 | 4.0 | 4.5 | null;
@@ -89,6 +89,20 @@ export interface ClimateSummary {
   limitations: string[];
 }
 
+export interface MonthlyClimate {
+  month: number;
+  daily_high_c: number | null;
+  daily_low_c: number | null;
+  wet_day_fraction: number | null;
+  sample_count: number;
+}
+
+export interface CostSource {
+  url: string;
+  title: string | null;
+  retrieved_at: string | null;
+}
+
 export interface CostEstimate {
   currency: string;
   per_person: boolean;
@@ -97,10 +111,19 @@ export interface CostEstimate {
   occupancy: number | null;
   flight: number | null;
   lodging: number | null;
+  lodging_min: number | null;
+  lodging_max: number | null;
   lodging_nightly: number | null;
+  lodging_nightly_min: number | null;
+  lodging_nightly_max: number | null;
+  lodging_source: "serpapi_google_hotels" | "research" | "fixture" | null;
   lodging_fetched_at: string | null;
   daily_spending_min: number | null;
   daily_spending_max: number | null;
+  daily_spending_basis: string | null;
+  daily_spending_fetched_at: string | null;
+  daily_spending_sources: CostSource[];
+  research_confidence: "low" | "medium" | "high" | null;
   total_min: number | null;
   total_max: number | null;
   completeness: "complete" | "partial" | "unknown";
@@ -112,6 +135,7 @@ export interface Candidate {
   flight: FlightOffer | null;
   alternative_flight: FlightOffer | null;
   climate: ClimateSummary | null;
+  monthly_climate: MonthlyClimate[] | null;
   cost: CostEstimate | null;
   shortlisted: boolean;
   budget_verdict: "within" | "over" | "unknown" | null;
@@ -124,6 +148,9 @@ export interface Candidate {
 export interface SearchMeta {
   provider_calls: number;
   provider_calls_by_provider: Record<string, number>;
+  tavily_calls: number;
+  llm_calls: number;
+  llm_tokens: number;
   serpapi_monthly_used: number | null;
   budget_scope: BudgetScope;
   hotels_enabled: boolean;
@@ -147,6 +174,33 @@ export interface Health {
   mode: DataMode;
   version: string;
   hotels_enabled: boolean;
+}
+
+export interface UsageItem {
+  provider: "serpapi" | "tavily" | "open_meteo";
+  label: string;
+  used: number;
+  limit: number;
+  unit: string;
+  period: "month" | "day";
+  approximate: boolean;
+}
+
+export interface UsageBalance {
+  provider: "deepseek";
+  currency: string;
+  total: number;
+  granted: number | null;
+  topped_up: number | null;
+  is_available: boolean;
+  fetched_at: string;
+  note: string;
+}
+
+export interface UsageResponse {
+  generated_at: string;
+  items: UsageItem[];
+  balances: UsageBalance[];
 }
 
 export interface User {

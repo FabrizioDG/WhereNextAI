@@ -8,7 +8,7 @@ from pydantic import AfterValidator, BaseModel, Field, field_validator, model_va
 from app.places import canonical_country, continent_for_country
 
 DataMode = Literal["fixture", "live"]
-BudgetScope = Literal["flights", "flights_and_lodging"]
+BudgetScope = Literal["flights", "flights_and_lodging", "full"]
 Continent = Literal[
     "Africa",
     "Asia",
@@ -160,6 +160,24 @@ class ClimateSummary(BaseModel):
     limitations: list[str] = Field(default_factory=list)
 
 
+class MonthlyClimate(BaseModel):
+    """One month of the historical climatology, used for the mini chart."""
+
+    month: int = Field(ge=1, le=12)
+    daily_high_c: float | None = None
+    daily_low_c: float | None = None
+    wet_day_fraction: float | None = Field(default=None, ge=0, le=1)
+    sample_count: int = Field(default=0, ge=0)
+
+
+class CostSource(BaseModel):
+    """A web page the cost ranges were extracted from."""
+
+    url: str
+    title: str | None = None
+    retrieved_at: datetime | None = None
+
+
 class CostEstimate(BaseModel):
     """Per-person, round-trip estimate. Unknown mandatory costs stay `None`, never zero."""
 
@@ -170,10 +188,19 @@ class CostEstimate(BaseModel):
     occupancy: int | None = None
     flight: float | None = None
     lodging: float | None = None
+    lodging_min: float | None = None
+    lodging_max: float | None = None
     lodging_nightly: float | None = None
+    lodging_nightly_min: float | None = None
+    lodging_nightly_max: float | None = None
+    lodging_source: Literal["serpapi_google_hotels", "research", "fixture"] | None = None
     lodging_fetched_at: datetime | None = None
     daily_spending_min: float | None = None
     daily_spending_max: float | None = None
+    daily_spending_basis: str | None = None
+    daily_spending_fetched_at: datetime | None = None
+    daily_spending_sources: list[CostSource] = Field(default_factory=list)
+    research_confidence: Literal["low", "medium", "high"] | None = None
     total_min: float | None = None
     total_max: float | None = None
     completeness: Literal["complete", "partial", "unknown"] = "unknown"
@@ -185,6 +212,7 @@ class Candidate(BaseModel):
     flight: FlightOffer | None = None
     alternative_flight: FlightOffer | None = None
     climate: ClimateSummary | None = None
+    monthly_climate: list[MonthlyClimate] | None = None
     cost: CostEstimate | None = None
     shortlisted: bool = False
     budget_verdict: Literal["within", "over", "unknown"] | None = None
@@ -197,6 +225,9 @@ class Candidate(BaseModel):
 class SearchMeta(BaseModel):
     provider_calls: int = Field(default=0, ge=0)
     provider_calls_by_provider: dict[str, int] = Field(default_factory=dict)
+    tavily_calls: int = Field(default=0, ge=0)
+    llm_calls: int = Field(default=0, ge=0)
+    llm_tokens: int = Field(default=0, ge=0)
     serpapi_monthly_used: int | None = None
     budget_scope: BudgetScope = "flights_and_lodging"
     hotels_enabled: bool = True
@@ -223,6 +254,38 @@ class HealthResponse(BaseModel):
     mode: DataMode
     version: str
     hotels_enabled: bool = True
+
+
+class UsageBalance(BaseModel):
+    """Account-wide provider balance. It includes all API use, not only this app."""
+
+    provider: Literal["deepseek"] = "deepseek"
+    currency: str
+    total: float
+    granted: float | None = None
+    topped_up: float | None = None
+    is_available: bool
+    fetched_at: datetime
+    note: str = (
+        "Account-wide balance from DeepSeek; it includes the coding harness and any other use, "
+        "not only this app."
+    )
+
+
+class UsageItem(BaseModel):
+    provider: Literal["serpapi", "tavily", "open_meteo"]
+    label: str
+    used: int = Field(ge=0)
+    limit: int = Field(ge=0)
+    unit: str
+    period: Literal["month", "day"]
+    approximate: bool = False
+
+
+class UsageResponse(BaseModel):
+    generated_at: datetime
+    items: list[UsageItem]
+    balances: list[UsageBalance] = Field(default_factory=list)
 
 
 # --- Accounts, sessions and admin management ---------------------------------

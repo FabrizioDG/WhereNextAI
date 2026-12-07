@@ -1,22 +1,121 @@
 # Progress — WhereNext AI
 
-_Last updated: 2026-12-07 (local accounts, admin sign-in management and per-user search history)._
+_Last updated: 2026-12-07 (full-trip researched costs and 12-month climate)._
 
 ## Status at a glance
 
 | Item | Value |
 |---|---|
-| Phase | P2 core complete, plus **P2a** diagnostics, the **far-window fallback**, **budget scopes**, **destination targeting** and **P2c accounts/history** |
-| End-to-end | login → search → discovery → hard filters → climate → scoring → shortlist costs → snapshot saved to history → reopen |
-| Live mode | SerpApi Explore + Flights always; Hotels only when the request asks (`include_hotels`) and the operator allows it; Open-Meteo (real calls, cached) |
-| Fixture mode | 17-city synthetic dataset, no keys, no provider calls |
+| Phase | P2 core complete, plus **P2a** diagnostics, **P2b** full-trip costs/climate, **P2c** accounts/history, the **far-window fallback**, **budget scopes** and **destination targeting** |
+| End-to-end | login → search → discovery → hard filters → climate → scoring → shortlist costs/research → full-trip budget → snapshot saved to history → reopen |
+| Live mode | SerpApi Explore + Flights; Hotels only when requested; Open-Meteo summaries and 12-month climatology; Tavily + DeepSeek cost research for the `full` scope; SerpApi is capped and counted |
+| Fixture mode | 17-city synthetic dataset with synthetic climate, cost ranges and search history; no keys, no provider calls |
 | Accounts | local SQLite accounts, scrypt hashes, HttpOnly session cookies, admin manages sign-ins; first admin from `ADMIN_EMAIL`/`ADMIN_PASSWORD` |
-| Tests | **76 backend tests collected, 75 passing** (1 sandbox-blocked `tmp_path` case) |
+| Costs | researched min–max ranges persisted in `destination_costs` (destination + month + prompt version), reused for `COST_RESEARCH_TTL_DAYS` (90) |
+| Tests | **98 backend tests collected, 97 passing** (1 sandbox-blocked `tmp_path` case) |
 | Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
-| SerpApi usage | **107 / 250** searches in 2026-12 (`data/usage/serpapi.json`) |
-| Next | P2b UI (detail pages, climate charts), P3 research/chat |
+| SerpApi usage | **114 / 250** searches in 2026-12 (`data/usage/serpapi.json`, after the live full-trip smoke) |
+| Next | P2d: detail pages, occupancy, Alembic, evaluation suite |
 
 ## Latest changes — 2026-12-07
+
+### Provider usage strip and DeepSeek balance
+
+**Why.** The caps existed only in code and search metadata; the user asked to see usage against
+the maxima at the top of the UI, including DeepSeek.
+
+**What changed:**
+
+- **Usage counters**: `services/usage.py` now has generic monthly/daily file counters
+  (`data/usage/{serpapi,tavily,openmeteo}.json`) plus a `UsageService` that records Tavily
+  credits and Open-Meteo HTTP requests after each live search. SerpApi keeps its existing
+  counter. Fixture mode and injected-provider tests write nothing.
+- **`GET /api/usage`**: authenticated endpoint returning SerpApi searches, Tavily credits and
+  Open-Meteo requests against configurable self-imposed caps (`TAVILY_MONTHLY_CAP`,
+  `OPEN_METEO_DAILY_REQUEST_CAP`). DeepSeek is represented only by its account balance, not by
+  a token counter.
+- **DeepSeek balance**: `GET /user/balance` is the only official billing endpoint. The app
+  fetches it server-side with the API key, caches it for 5 minutes and returns the USD (or
+  first) balance with `is_available`, labelled account-wide because it includes the coding
+  harness and any other use. There is no official usage/total-spend API; undocumented
+  platform endpoints were not used.
+- **UI**: a thin strip under the header shows compact `used / cap` values and progress bars
+  (green/amber/red), refreshes after every search and shows the DeepSeek balance separately.
+- **Verified live**: the balance endpoint returned USD 3.59 (topped-up 3.59, granted 0) with the
+  configured key; no cost is incurred by the balance call.
+
+**Known limits.** Open-Meteo counts HTTP requests, not weighted calls, and is marked
+approximate. DeepSeek token counts remain per-search diagnostics (`SearchMeta.llm_tokens`); the
+strip shows only the account-wide balance. Counters are file-backed and assume a single backend
+process.
+
+### Full-trip costs (Tavily + DeepSeek + ECB) and 12-month climate
+
+**Why.** The budget scope stopped at flight + one lodging unit and the 35% budget weight never
+applied; climate was a single departure-month average and preferences were ignored. The user
+asked for daily living costs researched from restaurants/attractions, a full-trip cap, an
+estimate even when SerpApi hotels are off, and for the researched costs to be kept in the
+database for reuse.
+
+**What changed — costs:**
+
+- **Providers**: `TavilySearch` (deterministic query cascade, up to
+  `COST_RESEARCH_MAX_SEARCHES` per destination), `DeepSeekJSON`
+  (`response_format=json_object`, `thinking: disabled`, 2,000-token ceiling),
+  `FrankfurterRates` (ECB rates, one request per currency per day, 24h cache). `post_json`
+  was added to the shared HTTP helper.
+- **Extraction contract**: strict Pydantic shape with daily per-person and one-double-room
+  nightly ranges, ISO currency, confidence, notes and 1-based source indexes. Prices without
+  a valid source are discarded; ranges outside plausible bounds are dropped; invalid JSON,
+  empty answers or provider errors leave the fields unknown with a warning.
+- **Retry cascade**: if an attempt yields no usable range, the next query is deterministic and
+  targeted — daily-cost wording when lodging was found, hotel wording when daily was found, a
+  broader budget query when both are missing. It stops when both ranges exist or the
+  configurable attempt cap is reached; one failed query never turns into an unbounded loop.
+- **Persistence**: new `destination_costs` table, unique on `(stable_id, month)`, storing the
+  normalized EUR result, sources, confidence, attempt count and `fetched_at`; a prompt
+  `version` invalidates old rows. Complete rows are reused for 90 days, partial rows for 30, so
+  a gap gets another chance. Reopening/repeating a search reuses fresh rows and makes no
+  Tavily/LLM calls.
+- **Budget scope `full`**: `total_min/max = flight + lodging + daily × nights`, range-aware
+  verdict (`within` only if the max fits, `over` only if the min does not, `unknown` when it
+  straddles), shortlist removal only for `over`, assumptions and sources on the card/table.
+  Research lodging replaces SerpApi lodging when the SerpApi hotel search is off; SerpApi
+  quotes still win when requested.
+- **Caps and accounting**: max 3 researched destinations, up to 2 searches + extractions each,
+  counts in `SearchMeta` (`tavily_calls`, `llm_calls`, `llm_tokens`) and provider breakdown.
+  A concurrency bug that over-counted call deltas (4 Tavily/5 LLM instead of 3/3) was fixed by
+  reporting per-call counts, not cumulative deltas.
+- **Fixture data**: `fixtures/cost_research.json` with synthetic ranges for all 17 destinations.
+
+**What changed — climate:**
+
+- `OpenMeteoClimateProvider.monthly_climatology`: one archive request covers three complete
+  years, aggregated into 12 months (high/low means, wet-day fraction, samples), cached 180
+  days. Only shortlisted candidates are enriched (max 3 requests per search).
+- Fixture mode uses a synthetic climatology derived from latitude and attaches the departure
+  month as the candidate's `ClimateSummary`, so fixture ranking covers climate too.
+- **Preferences**: the UI select maps to tokens `mild`/`warm`/`hot`/`cool`/`dry`; the climate
+  score blends the comfort heuristic 50/50 with recognized tokens and ignores unknown ones.
+  The card shows a 12-month comfort strip with best months and the travel month highlighted.
+
+**Live verification (2026-12-07):** one full-trip live search returned 19 candidates and 3
+shortlisted; 2 of 3 had complete research ranges (e.g. Kraków €241–770 total, daily €27–101,
+verdict `within`), the third stayed `unknown` with a candidate warning. Cost research ran one
+Tavily search and one DeepSeek extraction per destination and persisted the results in
+`destination_costs`; the first report over-counted the calls (4/5) because concurrent
+coroutines measured cumulative deltas, a bug fixed by reporting per-call counts and covered by
+tests. A repeat isolated estimate for Lisbon returned the stored range with zero Tavily calls.
+The 12-month climate request returned plausible Lisbon values (Jan 15.7 °C, Dec 15.3 °C) in one
+call.
+
+**Known limits.** Web cost data is noisy: ranges can be wide, confidence often `low`, and
+sources can be travel blogs rather than official statistics. The researched cap applies to the
+3 shortlisted destinations, not the initial ranking. Exactly one lodging unit and no taxes or
+bag fees are modelled. Tavily and DeepSeek costs are counted but not converted into a displayed
+monetary estimate. `destination_costs` is keyed by month, so the same city researched for a
+different month triggers a new search after the TTL. The retry cascade is deterministic rather
+than LLM-planned: it covers missing/unsourced numbers, not semantically bad query choices.
 
 ### Accounts, admin-managed logins and reopenable search history
 

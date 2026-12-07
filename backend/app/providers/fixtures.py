@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -8,7 +9,14 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from app.config import FIXTURES_DIR
-from app.models.schemas import Candidate, Destination, FlightOffer, SearchRequest
+from app.models.schemas import (
+    Candidate,
+    ClimateSummary,
+    Destination,
+    FlightOffer,
+    MonthlyClimate,
+    SearchRequest,
+)
 from app.providers.base import ProviderResult
 
 FIXTURE_NOTE = "Fixture mode: synthetic dataset, no live provider calls."
@@ -90,8 +98,57 @@ class FixtureDiscoveryProvider:
                 Candidate(
                     destination=Destination.model_validate(row.model_dump(exclude={"flight"})),
                     flight=flight,
+                    climate=_fixture_climate(row.lat, departure.month),
                     warnings=warnings,
                 )
             )
 
         return ProviderResult(candidates=candidates, provider_calls=0, warnings=[FIXTURE_NOTE])
+
+
+def _fixture_climate(lat: float, month: int) -> ClimateSummary:
+    sample = synthetic_monthly_climate(lat)[month - 1]
+    return ClimateSummary(
+        kind="historical",
+        period=f"Synthetic climatology, month {month}",
+        sample_count=sample.sample_count,
+        daily_high_c=sample.daily_high_c,
+        daily_low_c=sample.daily_low_c,
+        wet_day_fraction=sample.wet_day_fraction,
+        source="Fixture synthetic climatology",
+        limitations=["Synthetic fixture data, not observed weather."],
+    )
+
+
+class FixtureMonthlyClimateProvider:
+    """Synthetic 12-month climatology so the chart also works without keys."""
+
+    name = "fixture_climate"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def monthly_climatology(
+        self, *, lat: float, lon: float, years: tuple[int, ...]
+    ) -> list[MonthlyClimate]:
+        self.calls += 1
+        return synthetic_monthly_climate(lat)
+
+
+def synthetic_monthly_climate(lat: float) -> list[MonthlyClimate]:
+    base = 29 - abs(lat) * 0.28
+    amplitude = 6 + abs(lat) * 0.12
+    series: list[MonthlyClimate] = []
+    for month in range(1, 13):
+        high = base + amplitude * math.cos(2 * math.pi * (month - 7) / 12)
+        wet = max(0.05, min(0.75, 0.15 + 0.25 * math.cos(2 * math.pi * (month - 1) / 12)))
+        series.append(
+            MonthlyClimate(
+                month=month,
+                daily_high_c=round(high, 1),
+                daily_low_c=round(high - 8, 1),
+                wet_day_fraction=round(wet, 2),
+                sample_count=90,
+            )
+        )
+    return series

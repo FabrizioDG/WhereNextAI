@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from app.models.schemas import ClimateSummary
+from app.models.schemas import ClimateSummary, MonthlyClimate
 from app.providers.cache import CacheBackend, TTLCache, cache_key
 from app.providers.http import ProviderError, get_json
 
@@ -124,6 +124,103 @@ class OpenMeteoClimateProvider:
             "precipitation": _numbers(daily.get("precipitation_sum")),
             "winds": _numbers(daily.get("wind_speed_10m_max")),
         }
+
+    async def monthly_climatology(
+        self, *, lat: float, lon: float, years: tuple[int, ...]
+    ) -> list[MonthlyClimate]:
+        """12-month climatology from one archive request covering the sample years."""
+        key = cache_key(
+            "open_meteo_monthly_v1",
+            {"lat": round(lat, 3), "lon": round(lon, 3), "years": list(years)},
+        )
+        cached = self._cache.get(key)
+        if cached is not None and isinstance(cached, list):
+            return [MonthlyClimate.model_validate(item) for item in cached]
+
+        self.calls += 1
+        data = await get_json(
+            self._client,
+            ARCHIVE_URL,
+            {
+                "latitude": lat,
+                "longitude": lon,
+                "start_date": date(years[0], 1, 1).isoformat(),
+                "end_date": date(years[-1], 12, 31).isoformat(),
+                "daily": DAILY_VARIABLES,
+                "timezone": "auto",
+            },
+            timeout=60,
+        )
+        daily: dict[str, Any] = data.get("daily") or {}
+        series = monthly_climatology_from_daily(daily)
+        if not any(item.sample_count for item in series):
+            raise ProviderError("Open-Meteo returned no usable monthly climate data")
+        self._cache.set(
+            key,
+            [item.model_dump(mode="json") for item in series],
+            CLIMATE_CACHE_TTL,
+            "open_meteo",
+        )
+        return series
+
+
+def monthly_climatology_from_daily(daily: dict[str, Any]) -> list[MonthlyClimate]:
+    """Aggregate daily archive arrays into 12 months. Missing values are skipped per day."""
+    times = daily.get("time") if isinstance(daily.get("time"), list) else []
+    highs = _raw_numbers(daily.get("temperature_2m_max"))
+    lows = _raw_numbers(daily.get("temperature_2m_min"))
+    precipitation = _raw_numbers(daily.get("precipitation_sum"))
+
+    buckets: dict[int, dict[str, list[float]]] = {
+        month: {"highs": [], "lows": [], "precipitation": []} for month in range(1, 13)
+    }
+    for index, stamp in enumerate(times):
+        try:
+            month = int(str(stamp)[5:7])
+        except ValueError:
+            continue
+        if month not in buckets:
+            continue
+        if index < len(highs) and highs[index] is not None:
+            buckets[month]["highs"].append(highs[index])
+        if index < len(lows) and lows[index] is not None:
+            buckets[month]["lows"].append(lows[index])
+        if index < len(precipitation) and precipitation[index] is not None:
+            buckets[month]["precipitation"].append(precipitation[index])
+
+    series: list[MonthlyClimate] = []
+    for month in range(1, 13):
+        bucket = buckets[month]
+        values = bucket["precipitation"]
+        wet = (
+            sum(1 for value in values if value >= WET_DAY_MM) / len(values)
+            if values
+            else None
+        )
+        series.append(
+            MonthlyClimate(
+                month=month,
+                daily_high_c=(
+                    round(statistics.fmean(bucket["highs"]), 1)
+                    if bucket["highs"]
+                    else None
+                ),
+                daily_low_c=(
+                    round(statistics.fmean(bucket["lows"]), 1) if bucket["lows"] else None
+                ),
+                wet_day_fraction=round(wet, 2) if wet is not None else None,
+                sample_count=len(bucket["highs"]),
+            )
+        )
+    return series
+
+
+def _raw_numbers(values: Any) -> list[float | None]:
+    if not isinstance(values, list):
+        return []
+    return [
+        float(value) if isinstance(value, (int, float)) else None for value in values
+    ]
 
 
 def _numbers(values: Any) -> list[float]:

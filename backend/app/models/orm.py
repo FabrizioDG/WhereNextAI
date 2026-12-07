@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -51,3 +51,20 @@ class SearchRecord(Base):
     mode: Mapped[str] = mapped_column(String(10))
     candidate_count: Mapped[int] = mapped_column(Integer)
     shortlisted_count: Mapped[int] = mapped_column(Integer)
+
+
+class DestinationCost(Base):
+    """Researched cost-of-living ranges, reused instead of paying for Tavily again."""
+
+    __tablename__ = "destination_costs"
+    __table_args__ = (
+        UniqueConstraint("stable_id", "month", name="uq_destination_cost_month"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    stable_id: Mapped[str] = mapped_column(String(120), index=True)
+    month: Mapped[int] = mapped_column(Integer)
+    # Bumped when the extraction prompt or schema changes, so old rows are ignored.
+    version: Mapped[int] = mapped_column(Integer)
+    payload_json: Mapped[str] = mapped_column(Text)
+    fetched_at: Mapped[int] = mapped_column(Integer, index=True)

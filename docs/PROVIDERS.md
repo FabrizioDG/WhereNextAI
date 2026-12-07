@@ -144,6 +144,23 @@ Sources: https://docs.tavily.com/
   `include_published_date=true` returned `200`, one result with `title`, `url`, `content`,
   `score`, `published_date`; the key is valid. `usage.credits` was absent unless
   `include_usage` is requested.
+- **Measured live behavior (2026-12-07)**: one basic search with `max_results=6` for
+  "travel costs Lisbon ... hotel double room price December" returned enough snippets for a
+  cost extraction (daily 40–100 EUR, lodging 69–180 EUR/night, 3 sources). The app still allows
+  a deterministic second query (`COST_RESEARCH_MAX_SEARCHES`) focused on whichever range is
+  missing; results are cached in SQLite for 90 days (30 for partial).
+
+## Frankfurter (ECB reference rates)
+
+Sources: https://frankfurter.dev/
+
+- Base `https://api.frankfurter.dev/v1`; `GET /latest?base=EUR&symbols=USD,GBP,TRY`.
+  Free, no key, no attribution requirement in the API; rates come from the ECB.
+- Response: `amount`, `base`, `date` (latest business day), `rates` keyed by ISO code.
+- **Measured live behavior (2026-12-07)**: `date=2026-12-04`, EUR→USD `1.0801`,
+  EUR→GBP `0.83413`, EUR→TRY `55.082`.
+- Used only to convert researched cost ranges to EUR: one request per non-EUR currency per
+  day, cached 24 hours. An unsupported/missing currency leaves that range unknown.
 
 ## GOV.UK Content API
 
@@ -172,6 +189,19 @@ https://api-docs.deepseek.com/guides/tool_calls/
 - **Measured live behavior**: one `chat/completions` call with `deepseek-flash` and
   `max_tokens=5` returned `200`, served model `deepseek-flash`, 42 total tokens (37 prompt /
   5 completion, including 5 reasoning tokens). The key and model ID work.
+- **Cost extraction (2026-12-07)**: thinking mode is on by default and consumes the
+  `max_tokens` budget before any content, so a small budget returned an empty answer. Cost
+  extraction sets `{"thinking": {"type": "disabled"}}` alongside
+  `response_format={"type":"json_object"}`; one call then returned valid JSON with ~2.6k total
+  tokens. No temperature tuning is relied on (ignored in thinking mode).
+- **Balance, not usage**: the only official billing endpoint is `GET /user/balance` (Bearer
+  key). It returns `is_available` and `balance_infos[]` with `currency` (`USD`/`CNY`),
+  `total_balance`, `granted_balance`, `topped_up_balance` as strings. There is no official
+  usage/spend endpoint; the platform dashboard uses internal endpoints that the API key cannot
+  call and that the app does not use.
+- **Measured live behavior (2026-12-07)**: `GET /user/balance` returned USD 3.59 (topped-up
+  3.59, granted 0, available true). The strip caches it for 5 minutes and labels it
+  account-wide, because it includes the coding harness and other tools.
 
 ## Geoapify (optional)
 

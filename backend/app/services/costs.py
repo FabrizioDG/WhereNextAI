@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 from app.models.schemas import Candidate, CostEstimate, SearchRequest
 from app.providers.http import ProviderError
+from app.services.cost_research import CostResearchResult
 
 SHORTLIST_SIZE = 3
 
@@ -14,6 +15,9 @@ class ShortlistEnrichment:
     warnings: list[str] = field(default_factory=list)
     flights_calls: int = 0
     hotels_calls: int = 0
+    tavily_calls: int = 0
+    llm_calls: int = 0
+    llm_tokens: int = 0
 
 
 async def enrich_shortlist(
@@ -25,6 +29,7 @@ async def enrich_shortlist(
     size: int = SHORTLIST_SIZE,
     confirm_flights: bool = True,
     include_hotels: bool = False,
+    cost_researcher=None,
 ) -> ShortlistEnrichment:
     eligible = [
         candidate
@@ -37,11 +42,18 @@ async def enrich_shortlist(
 
     lodging_enabled = hotels is not None
     fetch_lodging = include_hotels and lodging_enabled
+    # Research is paid per destination, so only run it when the scope actually needs it.
+    needs_research = cost_researcher is not None and (
+        request.budget_scope == "full"
+        or (request.budget_scope == "flights_and_lodging" and not fetch_lodging)
+    )
+    research_totals = {"tavily": 0, "llm": 0, "tokens": 0}
 
     async def enrich(candidate: Candidate) -> None:
         flight = candidate.flight
         assert flight is not None  # guaranteed by eligible filter
         nights = (flight.return_date - flight.departure_date).days
+        research: CostResearchResult | None = None
 
         if confirm_flights:
             try:
@@ -73,6 +85,22 @@ async def enrich_shortlist(
             except ProviderError as exc:
                 candidate.warnings.append(f"Flight confirmation failed: {exc}")
 
+        if needs_research:
+            try:
+                research = await cost_researcher.estimate(
+                    candidate.destination, flight.departure_date.month
+                )
+            except ProviderError as exc:
+                candidate.warnings.append(f"Cost research failed: {exc}")
+            if research is not None and research.warning:
+                candidate.warnings.append(research.warning)
+            if research is not None:
+                research_totals["tavily"] += research.tavily_calls
+                research_totals["llm"] += research.llm_calls
+                research_totals["tokens"] += research.llm_tokens
+                if research.cached:
+                    candidate.warnings.append("Cost research reused from the local database.")
+
         quote = None
         if fetch_lodging:
             try:
@@ -97,12 +125,15 @@ async def enrich_shortlist(
             quote,
             nights,
             include_hotels=include_hotels,
+            research=research,
         )
         candidate.budget_verdict = _budget_verdict(candidate.cost, request)
         if candidate.budget_verdict == "over":
             candidate.shortlisted = False
             if request.budget_scope == "flights":
                 reason = "the confirmed flight fare exceeds the budget"
+            elif request.budget_scope == "full":
+                reason = "the estimated full-trip minimum exceeds the budget"
             else:
                 reason = "known flight + lodging costs exceed the budget"
             candidate.warnings.append(f"Removed from the shortlist: {reason}.")
@@ -122,11 +153,37 @@ async def enrich_shortlist(
                 f"Shortlist: {len(kept)} of the top {len(shortlist)} by score fit the "
                 "selected budget scope; flight fares come from the date-specific lookup."
             )
-        if not include_hotels:
-            if request.budget_scope == "flights":
+        if request.budget_scope == "full":
+            if needs_research and any(
+                candidate.cost and candidate.cost.daily_spending_min is not None
+                for candidate in shortlist
+            ):
                 warnings.append(
-                    "Budget scope is flights only and hotel search was not requested: lodging "
-                    "and daily spending are excluded."
+                    "Full-trip estimates combine the confirmed flight, one lodging unit and "
+                    "researched daily spending (meals, local transport, attractions). Only the "
+                    "shortlisted destinations are researched; ranges are estimates, not quotes."
+                )
+            else:
+                warnings.append(
+                    "Full-trip cost research is unavailable or incomplete: totals stay "
+                    "partial/unknown instead of being guessed."
+                )
+        elif request.budget_scope == "flights":
+            if not include_hotels:
+                warnings.append(
+                    "Budget scope is flights only and hotel search was not requested: "
+                    "lodging and daily spending are excluded."
+                )
+            else:
+                warnings.append(
+                    "Budget scope is flights only: lodging was estimated for information and "
+                    "is excluded from the budget check."
+                )
+        elif not include_hotels:
+            if needs_research:
+                warnings.append(
+                    "Budget scope is flight + lodging: lodging is a research estimate and daily "
+                    "spending is excluded."
                 )
             else:
                 warnings.append(
@@ -138,11 +195,6 @@ async def enrich_shortlist(
                 "Hotel estimates are disabled on this server (HOTEL_ESTIMATES_ENABLED=false): "
                 "no lodging search was made, so shortlisted costs are flight-only and totals "
                 "stay unknown."
-            )
-        elif request.budget_scope == "flights":
-            warnings.append(
-                "Budget scope is flights only: lodging was estimated for information and is "
-                "excluded from the budget check."
             )
         else:
             warnings.append(
@@ -158,6 +210,9 @@ async def enrich_shortlist(
         warnings=warnings,
         flights_calls=getattr(flights, "calls", 0),
         hotels_calls=getattr(hotels, "calls", 0),
+        tavily_calls=research_totals["tavily"],
+        llm_calls=research_totals["llm"],
+        llm_tokens=research_totals["tokens"],
     )
 
 
@@ -168,16 +223,43 @@ def _build_cost(
     nights: int,
     *,
     include_hotels: bool = False,
+    research: CostResearchResult | None = None,
 ) -> CostEstimate:
     flight_pp = candidate.flight.price if candidate.flight else None
-    lodging_pp = round(quote.total / request.travelers, 2) if quote else None
     flights_only = request.budget_scope == "flights"
+    full_trip = request.budget_scope == "full"
+
+    lodging_pp = round(quote.total / request.travelers, 2) if quote else None
+    lodging_pp_min = lodging_pp
+    lodging_pp_max = lodging_pp
+    lodging_nightly = quote.nightly if quote else None
+    lodging_nightly_min = quote.nightly if quote else None
+    lodging_nightly_max = quote.nightly if quote else None
+    lodging_source = "serpapi_google_hotels" if quote else None
+    lodging_fetched_at = quote.fetched_at if quote else None
+
+    if quote is None and research is not None and research.has_lodging:
+        lodging_nightly_min = research.lodging_nightly_min_eur
+        lodging_nightly_max = research.lodging_nightly_max_eur
+        lodging_pp_min = round(research.lodging_nightly_min_eur / request.travelers, 2)
+        lodging_pp_max = round(research.lodging_nightly_max_eur / request.travelers, 2)
+        lodging_source = "fixture" if research.fixture else "research"
+        lodging_fetched_at = research.fetched_at
+
+    daily_min = research.daily_min_eur if full_trip and research else None
+    daily_max = research.daily_max_eur if full_trip and research else None
+    daily_basis = research.basis if full_trip and research else None
 
     if quote is not None:
         lodging_note = (
             "Lodging was estimated for information and is excluded from the flight-only budget."
             if flights_only
             else "Lodging is one unit divided by travellers; room capacity is not verified."
+        )
+    elif research is not None and research.has_lodging:
+        lodging_note = (
+            "Lodging is a research estimate for one unit, divided by travellers; it is not a "
+            "booking quote."
         )
     elif include_hotels:
         lodging_note = (
@@ -186,23 +268,49 @@ def _build_cost(
     else:
         lodging_note = "Hotel search was not requested; lodging stays unknown."
 
+    total_min: float | None = None
+    total_max: float | None = None
+    completeness = "unknown"
     if flights_only:
-        known_total = flight_pp
+        total_min = flight_pp
+        completeness = "partial" if flight_pp is not None else "unknown"
         assumptions = [
             f"{nights} nights, per person, round trip.",
             lodging_note,
             "Daily spending, taxes and bags are excluded.",
         ]
-    else:
-        known_total = (
-            round(flight_pp + lodging_pp, 2)
-            if flight_pp is not None and lodging_pp is not None
-            else None
-        )
+    elif full_trip:
+        if flight_pp is not None and lodging_pp_min is not None and daily_min is not None:
+            total_min = round(flight_pp + lodging_pp_min + daily_min * nights, 2)
+            total_max = round(
+                flight_pp
+                + (lodging_pp_max if lodging_pp_max is not None else lodging_pp_min)
+                + (daily_max if daily_max is not None else daily_min) * nights,
+                2,
+            )
+            completeness = "complete"
+        elif flight_pp is not None and (lodging_pp_min is not None or daily_min is not None):
+            completeness = "partial"
         assumptions = [
             f"{nights} nights, per person, round trip.",
             lodging_note,
-            "Daily spending is not estimated yet; totals are known costs only.",
+            (
+                f"Daily spending {daily_min:.0f}-{daily_max:.0f} EUR pp/day for "
+                f"{daily_basis or 'meals, local transport and attractions'}."
+                if daily_min is not None and daily_max is not None
+                else "Daily spending is not estimated for this destination."
+            ),
+            "Research estimates, not quotes; taxes, bags and fees may be missing.",
+        ]
+    else:
+        if flight_pp is not None and lodging_pp_min is not None:
+            total_min = round(flight_pp + lodging_pp_min, 2)
+            total_max = round(flight_pp + (lodging_pp_max or lodging_pp_min), 2)
+            completeness = "partial"
+        assumptions = [
+            f"{nights} nights, per person, round trip.",
+            lodging_note,
+            "Daily spending is not estimated for this scope; totals are known costs only.",
         ]
     if candidate.flight and candidate.flight.provider != "serpapi_google_flights":
         assumptions.append("Flight fare is an Explore sample, not a confirmed quote.")
@@ -211,15 +319,28 @@ def _build_cost(
         currency="EUR",
         per_person=True,
         nights=nights,
-        rooms=1 if quote else None,
-        occupancy=request.travelers if quote else None,
+        rooms=1 if (quote or (research is not None and research.has_lodging)) else None,
+        occupancy=request.travelers
+        if (quote or (research is not None and research.has_lodging))
+        else None,
         flight=flight_pp,
         lodging=lodging_pp,
-        lodging_nightly=quote.nightly if quote else None,
-        lodging_fetched_at=quote.fetched_at if quote else None,
-        total_min=known_total,
-        total_max=None,
-        completeness="partial" if known_total is not None else "unknown",
+        lodging_min=lodging_pp_min,
+        lodging_max=lodging_pp_max,
+        lodging_nightly=lodging_nightly,
+        lodging_nightly_min=lodging_nightly_min,
+        lodging_nightly_max=lodging_nightly_max,
+        lodging_source=lodging_source,
+        lodging_fetched_at=lodging_fetched_at,
+        daily_spending_min=daily_min,
+        daily_spending_max=daily_max,
+        daily_spending_basis=daily_basis,
+        daily_spending_fetched_at=research.fetched_at if full_trip and research else None,
+        daily_spending_sources=research.sources if full_trip and research else [],
+        research_confidence=research.confidence if research else None,
+        total_min=total_min,
+        total_max=total_max,
+        completeness=completeness,
         assumptions=assumptions,
     )
 
@@ -234,4 +355,9 @@ def _budget_verdict(cost: CostEstimate, request: SearchRequest) -> str:
         return "over"
     if cost.total_min is None:
         return "unknown"
-    return "within" if cost.total_min <= request.budget_per_person_eur else "over"
+    if cost.total_min > request.budget_per_person_eur:
+        return "over"
+    if cost.total_max is not None and cost.total_max <= request.budget_per_person_eur:
+        return "within"
+    # The range straddles the cap: honest "unknown", not a guess.
+    return "unknown"

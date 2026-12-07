@@ -5,6 +5,7 @@ import type {
   ProfileUpdate,
   SearchRequest,
   SearchResponse,
+  UsageResponse,
   User,
   UserCreate,
   UserUpdate,
@@ -57,6 +58,10 @@ export async function getHealth(): Promise<Health> {
   }
 
   return (await response.json()) as Health;
+}
+
+export function getUsage(): Promise<UsageResponse> {
+  return apiRequest<UsageResponse>("/api/usage");
 }
 
 export function searchDestinations(request: SearchRequest): Promise<SearchResponse> {

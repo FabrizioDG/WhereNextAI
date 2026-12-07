@@ -10,16 +10,32 @@ from app.db import get_cache
 from app.models.schemas import Candidate, SearchMeta, SearchRequest, SearchResponse
 from app.places import continent_for_country, matches_destination_scope, scope_label
 from app.providers.base import ProviderResult
-from app.providers.fixtures import FixtureDiscoveryProvider
+from app.providers.deepseek import DeepSeekJSON
+from app.providers.fixtures import (
+    FixtureDiscoveryProvider,
+    FixtureMonthlyClimateProvider,
+)
+from app.providers.fx import FrankfurterRates
 from app.providers.openmeteo import OpenMeteoClimateProvider
 from app.providers.serpapi import SerpApiExploreProvider
 from app.providers.serpapi_flights import SerpApiFlightsProvider
 from app.providers.serpapi_hotels import SerpApiHotelsProvider
-from app.services.climate import ClimateEnrichment, enrich_climate
+from app.providers.tavily import TavilySearch
+from app.services.climate import (
+    ClimateEnrichment,
+    MonthlyClimateEnrichment,
+    enrich_climate,
+    enrich_monthly_climate,
+)
+from app.services.cost_research import (
+    DestinationCostStore,
+    FixtureCostResearcher,
+    LiveCostResearcher,
+)
 from app.services.costs import SHORTLIST_SIZE, enrich_shortlist
 from app.services.far_window import discover_with_flights
 from app.services.scoring import score_candidates
-from app.services.usage import SerpApiUsage
+from app.services.usage import SerpApiUsage, get_usage_service
 
 logger = logging.getLogger(__name__)
 MAX_CANDIDATES = 30
@@ -148,9 +164,12 @@ async def run_search(
     climate=None,
     flights=None,
     hotels=None,
+    cost_researcher=None,
 ) -> SearchResponse:
     if settings.data_mode == "live":
-        return await _live_search(request, settings, discovery, climate, flights, hotels)
+        return await _live_search(
+            request, settings, discovery, climate, flights, hotels, cost_researcher
+        )
 
     provider = FixtureDiscoveryProvider()
     result = await provider.search(request)
@@ -158,6 +177,34 @@ async def run_search(
     score_candidates(candidates, request)
 
     warnings = list(result.warnings)
+    shortlist_calls = {"tavily": 0, "llm": 0, "tokens": 0}
+    if candidates:
+        outcome = await enrich_shortlist(
+            candidates,
+            request,
+            None,
+            None,
+            size=SHORTLIST_SIZE,
+            confirm_flights=False,
+            include_hotels=False,
+            cost_researcher=cost_researcher or FixtureCostResearcher(),
+        )
+        warnings.extend(
+            warning for warning in outcome.warnings if not warning.startswith("Shortlist:")
+        )
+        shortlisted_count = sum(1 for candidate in candidates if candidate.shortlisted)
+        warnings.append(
+            f"Fixture shortlist: {shortlisted_count} of the top 3 by score; fares and costs "
+            "are synthetic."
+        )
+        shortlist_calls = {
+            "tavily": outcome.tavily_calls,
+            "llm": outcome.llm_calls,
+            "tokens": outcome.llm_tokens,
+        }
+        monthly = await enrich_monthly_climate(candidates, FixtureMonthlyClimateProvider())
+        warnings.extend(monthly.warnings)
+
     no_results_reason = None
     if not candidates:
         no_results_reason = (
@@ -167,10 +214,11 @@ async def run_search(
         warnings.append("No destinations match the hard constraints in the fixture dataset.")
     warnings.append(
         f"Fixture mode checks the flight portion of your €{request.budget_per_person_eur:g} "
-        "budget; lodging and daily spending are not estimated."
+        "budget; fixture cost ranges are synthetic and clearly not researched."
     )
     warnings.append(
-        "Fixture scores cover interests and logistics only; climate and costs are absent."
+        "Fixture scores use interests, logistics and synthetic climate; flight and cost "
+        "figures are synthetic."
     )
 
     return SearchResponse(
@@ -180,10 +228,18 @@ async def run_search(
         meta=SearchMeta(
             provider_calls=result.provider_calls,
             provider_calls_by_provider={"fixture": 0},
+            tavily_calls=shortlist_calls["tavily"],
+            llm_calls=shortlist_calls["llm"],
+            llm_tokens=shortlist_calls["tokens"],
             candidate_limit=MAX_CANDIDATES,
             discovery_mode="fixture",
             budget_scope=request.budget_scope,
             hotels_enabled=settings.hotel_estimates_enabled,
+            shortlist=[
+                candidate.destination.stable_id
+                for candidate in candidates
+                if candidate.shortlisted
+            ],
             filtered=filtered,
             no_results_reason=no_results_reason,
             warnings=warnings,
@@ -198,6 +254,7 @@ async def _live_search(
     climate,
     flights,
     hotels,
+    cost_researcher,
 ) -> SearchResponse:
     injected = discovery is not None and climate is not None
     usage: SerpApiUsage | None = None
@@ -211,6 +268,7 @@ async def _live_search(
             climate,
             flights,
             hotels,
+            cost_researcher,
             usage=None,
             monthly_remaining=None,
         )
@@ -244,6 +302,8 @@ async def _live_search(
             if settings.hotel_estimates_enabled
             else None
         )
+        if cost_researcher is None and settings.cost_research_enabled:
+            cost_researcher = _build_cost_researcher(settings, client=client, cache=cache)
         return await _execute_live(
             request,
             settings,
@@ -251,9 +311,37 @@ async def _live_search(
             climate_provider,
             flights_provider,
             hotels_provider,
+            cost_researcher,
             usage=usage,
             monthly_remaining=monthly_remaining,
         )
+
+
+def _build_cost_researcher(settings: Settings, *, client, cache):
+    """Cost research is optional: without both keys the budget stays honest and unknown."""
+    if settings.tavily_api_key is None or settings.deepseek_api_key is None:
+        return None
+    max_destinations = max(1, settings.max_cost_research_destinations)
+    max_searches = max(1, settings.cost_research_max_searches)
+    return LiveCostResearcher(
+        settings,
+        tavily=TavilySearch(
+            settings.tavily_api_key.get_secret_value(),
+            client=client,
+            max_calls=min(settings.max_tavily_calls, max_destinations * max_searches),
+        ),
+        llm=DeepSeekJSON(
+            settings.deepseek_api_key.get_secret_value(),
+            base_url=settings.deepseek_base_url,
+            model=settings.deepseek_model,
+            client=client,
+            max_calls=min(
+                settings.max_llm_calls_per_research, max_destinations * max_searches
+            ),
+        ),
+        fx=FrankfurterRates(client=client, cache=cache),
+        store=DestinationCostStore(),
+    )
 
 
 def _targets_non_europe(request: SearchRequest) -> bool:
@@ -271,6 +359,7 @@ async def _execute_live(
     climate,
     flights,
     hotels,
+    cost_researcher,
     *,
     usage: SerpApiUsage | None,
     monthly_remaining: int | None,
@@ -370,6 +459,18 @@ async def _execute_live(
 
     shortlist_flight_calls = 0
     hotels_calls = 0
+    tavily_calls = 0
+    llm_calls = 0
+    llm_tokens = 0
+    needs_cost_research = request.budget_scope == "full" or (
+        request.budget_scope == "flights_and_lodging"
+        and not (request.include_hotels and hotels is not None)
+    )
+    if needs_cost_research and cost_researcher is None:
+        warnings.append(
+            "Cost research is unavailable (TAVILY_API_KEY/DEEPSEEK_API_KEY or "
+            "COST_RESEARCH_ENABLED): full-trip and lodging estimates stay unknown."
+        )
     if flights is not None and candidates:
         remaining_run = _run_cap(settings, curated_flights) - result.provider_calls
         if monthly_remaining is not None:
@@ -396,9 +497,13 @@ async def _execute_live(
                 size=shortlist_size,
                 confirm_flights=not curated_flights,
                 include_hotels=request.include_hotels,
+                cost_researcher=cost_researcher if needs_cost_research else None,
             )
             shortlist_flight_calls = getattr(flights, "calls", 0) - flights_before
             hotels_calls = getattr(hotels, "calls", 0) - hotels_before
+            tavily_calls = outcome.tavily_calls
+            llm_calls = outcome.llm_calls
+            llm_tokens = outcome.llm_tokens
             warnings.extend(outcome.warnings)
             calls_by_provider[flights.name] = (
                 calls_by_provider.get(flights.name, 0) + shortlist_flight_calls
@@ -412,6 +517,13 @@ async def _execute_live(
                 )
         else:
             warnings.append("No provider-call budget left for shortlist confirmation.")
+
+    monthly = (
+        await enrich_monthly_climate(candidates, climate)
+        if candidates
+        else MonthlyClimateEnrichment()
+    )
+    warnings.extend(monthly.warnings)
 
     if not candidates and not curated_flights:
         warnings.append(
@@ -438,19 +550,36 @@ async def _execute_live(
             f"Budget of €{request.budget_per_person_eur:g} per person applies to the "
             "round-trip flight only; lodging and daily spending are excluded."
         )
+    elif request.budget_scope == "full":
+        warnings.append(
+            f"Budget of €{request.budget_per_person_eur:g} per person applies to the estimated "
+            "full trip: confirmed flight + one lodging unit + researched daily spending. "
+            "Ranges are estimates, not quotes."
+        )
+    elif needs_cost_research and cost_researcher is not None:
+        warnings.append(
+            f"Budget of €{request.budget_per_person_eur:g} per person applies to flight + "
+            "research-estimated lodging; daily spending is excluded."
+        )
     else:
         warnings.append(
             f"Budget of €{request.budget_per_person_eur:g} per person applies to flight + "
             "one lodging unit; daily spending is excluded."
         )
     warnings.append(
-        "Climate scores use a comfort heuristic (ideal daily high 24 °C), "
-        "not your explicit climate preferences."
+        "Climate scores blend a comfort heuristic with your climate preferences when provided; "
+        "monthly values are historical averages, not forecasts."
     )
-    if request.climate_preferences:
-        warnings.append("Climate preferences are not interpreted yet; the heuristic ignores them.")
 
     serpapi_calls = result.provider_calls + shortlist_flight_calls + hotels_calls
+    if tavily_calls:
+        calls_by_provider["tavily_search"] = tavily_calls
+    if llm_calls:
+        calls_by_provider["deepseek_chat"] = llm_calls
+    if monthly.provider_calls:
+        calls_by_provider[climate.name] = (
+            calls_by_provider.get(climate.name, 0) + monthly.provider_calls
+        )
     serpapi_used = None
     if usage is not None:
         try:
@@ -458,6 +587,13 @@ async def _execute_live(
         except OSError:
             logger.warning("Could not persist SerpApi usage counter")
             serpapi_used = usage.count()
+        try:
+            get_usage_service().record_search(
+                tavily_credits=tavily_calls,
+                open_meteo_requests=climate_result.provider_calls + monthly.provider_calls,
+            )
+        except OSError:
+            logger.warning("Could not persist provider usage counters")
 
     shortlist_ids = [
         candidate.destination.stable_id for candidate in candidates if candidate.shortlisted
@@ -468,8 +604,17 @@ async def _execute_live(
         generated_at=datetime.now(UTC),
         candidates=candidates,
         meta=SearchMeta(
-            provider_calls=serpapi_calls + climate_result.provider_calls,
+            provider_calls=(
+                serpapi_calls
+                + climate_result.provider_calls
+                + monthly.provider_calls
+                + tavily_calls
+                + llm_calls
+            ),
             provider_calls_by_provider=calls_by_provider,
+            tavily_calls=tavily_calls,
+            llm_calls=llm_calls,
+            llm_tokens=llm_tokens,
             serpapi_monthly_used=serpapi_used,
             budget_scope=request.budget_scope,
             hotels_enabled=settings.hotel_estimates_enabled,
