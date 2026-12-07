@@ -68,3 +68,27 @@ class DestinationCost(Base):
     version: Mapped[int] = mapped_column(Integer)
     payload_json: Mapped[str] = mapped_column(Text)
     fetched_at: Mapped[int] = mapped_column(Integer, index=True)
+
+
+class DestinationReport(Base):
+    """Per-destination research (activities, events, interest fit), reused across searches.
+
+    Keyed by travel year as well as month because events and seasonality are date-bound: an
+    August 2027 report must not be served for August 2028.
+    """
+
+    __tablename__ = "destination_reports"
+    __table_args__ = (
+        UniqueConstraint(
+            "stable_id", "travel_year", "month", name="uq_destination_report_period"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    stable_id: Mapped[str] = mapped_column(String(120), index=True)
+    travel_year: Mapped[int] = mapped_column(Integer)
+    month: Mapped[int] = mapped_column(Integer)
+    # Bumped when the research prompt or the stored payload shape changes.
+    version: Mapped[int] = mapped_column(Integer)
+    payload_json: Mapped[str] = mapped_column(Text)
+    fetched_at: Mapped[int] = mapped_column(Integer, index=True)

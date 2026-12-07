@@ -11,9 +11,14 @@ Success = a fresh clone runs in fixture mode with no keys, and live mode works w
 user's own keys, while the UI always separates measured data, estimates and unknowns.
 
 **Status (2026-12-07): P0–P2, P2b (full-trip researched costs + climate preferences/series) and
-P2c (accounts, admin, search history) are implemented and verified live. Destination detail
-pages, occupancy handling, Alembic migrations, evaluated fixtures and deep research/chat
-remain.**
+P2c (accounts, admin, search history) are implemented and verified live. P2d was cut down the
+same day to the Alembic baseline plus the evaluation fixtures: the Alembic baseline (revisions
+0001/0002) and its tests are implemented, the fixtures are still pending. The destination detail
+page becomes the enriched card popup, and multi-room occupancy plus the country-level cost prior
+are dropped. P2e is in progress: A1 (schema) is done; next is A2, the research pipeline
+(per-destination Tavily research persisted in SQLite, LLM mapping of free-text interests onto
+that evidence). Budget in the initial ranking and the sourced popup follow in A3/A4. Deep
+research/chat remain P3.**
 
 ## Milestones
 
@@ -21,9 +26,11 @@ remain.**
 |---|---|---|
 | **P0** ✅ | Provider contract spike, repo scaffold, fixture dataset, Pydantic schemas, README, one UI→API round trip | Fixture search returns schema-valid candidates in the browser; backend tests, lint, typecheck and build pass |
 | **P1** ✅ | SerpApi Explore discovery + Open-Meteo climate, deterministic ranking, result cards, MapLibre map, local weight sliders | Live search works with the user's keys; filters and scoring are deterministic and tested; all missing data labelled |
-| **P2** 🔶 | Flights/hotel confirmation for the shortlist, known-cost comparison, SQLite cache; destination detail page still open | Per-person round-trip costs are consistent and clearly marked complete/partial/unknown |
+| **P2** ✅ | Flights/hotel confirmation for the shortlist, known-cost comparison, SQLite cache; the destination detail page is delivered as the card popup in P2e | Per-person round-trip costs are consistent and clearly marked complete/partial/unknown |
 | **P2b** ✅ | Full-trip cost research (Tavily + DeepSeek + ECB rates), stored and reused; 12-month climate series and preference-aware scoring | Estimates are ranges with sources and confidence; fixture mode works without keys; budget full scope with honest verdicts |
 | **P2c** ✅ | Local accounts, cookie sessions, admin user management, per-user search history with stored snapshots | Login required; admin CRUD; history reopen without provider calls and without leaking other users' entries |
+| **P2d** 🔶 | Reduced 2026-12-07: Alembic baseline (required by the P2e table) **done** (0001/0002); evaluation fixtures pending. Multi-room occupancy and the country-level cost prior dropped. | Migrations applied on fresh and existing DBs; dirty-evidence fixtures pass |
+| **P2e** | Per-destination Tavily research persisted in SQLite, LLM mapping of free-text interests onto that evidence, budget in the initial ranking, destination popup enriched with sourced activities/events/food | Every hard-filtered candidate carries sourced budget/interests or an explicit unknown; repeat searches make no provider calls |
 | **P3** | LangGraph + Tavily deep research with SSE progress, citations and events; bounded contextual chat | Research report cites stored evidence; invalid citations are rejected; chat cannot spend freely |
 | **P4** | Evaluation suite (20–50 fixture cases), traces, failure handling, reproducible demo, deployment docs | Measured results published; known gaps documented; portfolio MVP complete |
 | **P5** (optional) | Watchlist, scheduled price snapshots, Telegram alerts, PostgreSQL | Only after P0–P4 are stable |
@@ -79,13 +86,15 @@ remain.**
    Flights/Hotels parsing, hotel toggles, budget scopes, hotel filters, destination targeting,
    cost arithmetic and shortlist integration.
 
-### P2 remaining
+### P2 remaining (after the 2026-12-07 cut)
 
-1. Destination detail pages with the monthly climate chart and full cost breakdown.
-2. Occupancy edge cases (multiple rooms, children) and taxes-included hotel rates.
+1. Destination detail content: delivered as the enriched card popup in P2e, not as a separate
+   page.
+2. Occupancy edge cases (multiple rooms, children) and taxes-included hotel rates: dropped; the
+   estimate keeps the documented one-unit assumption.
 3. Expand the global curated list or find a provider that supports region discovery without
    relying on a finite airport list.
-4. Alembic migrations instead of `create_all` when the schema evolves beyond the cache table.
+4. Alembic baseline: moved into P2d and required before the P2e table exists.
 
 ## Architecture decisions
 
@@ -127,8 +136,10 @@ Verified contracts and measured live behavior are in [PROVIDERS.md](PROVIDERS.md
 ## Cost and reliability guardrails
 
 - `DATA_MODE=fixture|live`; no silent substitution.
-- Per-run engineering limits: 10 travel-provider calls, 12 Tavily calls, 3 deep-research
-  destinations, 5 LLM calls (all configurable).
+- Per-run engineering limits: 10 travel-provider calls and 5 LLM calls (configurable). Tavily
+  moves in P2e from the 12-call per-run cap to a monthly cap plus a per-run loop breaker; the
+  "3 deep-research destinations" cap becomes "every candidate that passes the hard filters".
+  AGENTS.md must be updated in the same change.
 - Cache/deduplicate identical provider requests, use timeouts and bounded retries.
 - LLM only for ambiguity, semantic fit, query planning, synthesis and chat tool selection;
   arithmetic, dates, filters, scoring and quotas stay deterministic.
@@ -151,6 +162,15 @@ Verified contracts and measured live behavior are in [PROVIDERS.md](PROVIDERS.md
    `DEEPSEEK_MODEL` and defaults to the current `deepseek-flash`.
 6. **Research quality**: web evidence can be stale, contradictory or malicious; citation
    validation and untrusted-content handling are mandatory in P3.
+7. **Research coverage (P2e)**: a failed Tavily/LLM extraction leaves budget and interests
+   unknown for that candidate while others are complete. The `provisional` flag keeps the
+   comparison honest, but uniformity is only as good as the provider.
+8. **Interest mapping is judgement (P2e)**: an LLM scoring free-text interests against
+   snippets can over- or under-read thin evidence, and the score inherits snippet quality
+   (blogs, listicles). Stored for 90 days, so a bad mapping outlives the search that caused it.
+9. **Latency and quota up front (P2e)**: researching every candidate turns a 5–10 s search
+   into 20–40 s cold, and the Tavily budget is spent on the run regardless of whether the user
+   reads the results.
 
 ## P2c scope (implemented 2026-12-07)
 
@@ -207,15 +227,76 @@ destinations and honest `unknown` otherwise; reopening history keeps the same es
 second search reuses stored research with zero Tavily calls; fixture mode shows synthetic
 complete ranges; `ruff`, `pytest`, `typecheck` and `lint` pass.
 
-## Next slice (P2d proposal)
+## P2d reduced scope (decided 2026-12-07)
 
-1. Destination detail pages with the monthly climate chart, full cost breakdown and sources.
-2. Occupancy and multi-room handling; taxes-included hotel rates; daily-cost FX as-of dates.
-3. Alembic migration baseline (cache, users, sessions, history, destination costs).
-4. Evaluation fixtures for price freshness, stale research, missing hotel/daily data,
-   over-budget ranges, round-trip arithmetic and climate preference scoring.
-5. Optional: country-level cost prior so the budget weight can influence the initial ranking
-   instead of only the 3-destination shortlist.
+Deliberately cut: multi-room occupancy/tax handling, the country-level cost prior that was
+meant to let budget influence ranking, and the separate destination detail page (it becomes the
+card popup in P2e).
+
+Kept, because P2e depends on them:
+
+1. **Alembic baseline** for `cache_entries`, `users`, `auth_sessions`, `search_history`,
+   `destination_costs` and the new `destination_reports`. Adding a table on `create_all` is no
+   longer acceptable.
+2. **Evaluation fixtures for dirty research evidence** (events outside the travel window,
+   unsourced prices, invalid citation indexes, prompt injection, stale reports), because P2e
+   moves a large part of the ranking onto web evidence.
+
+## P2e scope (proposed 2026-12-07, not implemented)
+
+**Status 2026-12-07: A1 done.** Alembic baseline (revisions 0001 and 0002, idempotent so
+`upgrade head` is safe on databases created by `create_all`), the `destination_reports` model and
+`DestinationReportStore` (`REPORT_PROMPT_VERSION=1`, keyed by destination + travel year + month,
+90-day TTL). Next: A2, the research pipeline and the Tavily budget wiring.
+
+**Why.** The 35% budget weight never applied to the initial ranking (costs existed only for the
+3 shortlisted destinations), and interests were matched against four curated tags per airport
+rather than against what the destination actually offers. The owner has 1,000 free Tavily
+searches per month and asked for the research to be stored so it is never paid twice.
+
+1. **Coverage is uniform.** Research runs on every candidate that passes the hard filters
+   (10–30), not a top-N: a component present for some candidates and missing for others makes
+   renormalized scores non-comparable, and budget can only drive the choice if every candidate
+   has a total. A destination whose research fails is marked `provisional` and cannot outrank a
+   complete candidate at equal score.
+2. **One research pass, one extraction.** A deterministic query plan per destination (activity
+   and event evidence; food and local daily-cost evidence) feeds a single DeepSeek strict
+   extraction that returns, with 1-based source indexes validated against the snippets: the
+   existing daily and lodging ranges, a fit score 0–100 per requested interest, and up to five
+   sourced highlights (activity/event/food) with dates. Interests are free text ("arte
+   contemporanea e cibo di strada"), so the mapping is LLM judgement rather than token
+   equality; the deterministic parts stay the aggregation (mean of the per-interest scores) and
+   the rule that unsourced evidence yields an unknown, never a zero.
+3. **Persistence.** New `destination_reports` table, same shape as `destination_costs`:
+   `(stable_id, travel month, prompt version)` with snippets, highlights, per-interest fit,
+   sources and `fetched_at`; TTL 90 days, complete rows reused, so repeating a search makes no
+   Tavily or LLM call. Events carry their own date and are dropped when they fall outside the
+   travel window.
+4. **Budgets, not a free-for-all.** `TAVILY_MONTHLY_CAP=1000` on the existing
+   `data/usage/tavily.json` counter, plus `TAVILY_SEARCHES_PER_RUN` (default 80) as a
+   loop-breaker. This replaces `MAX_TAVILY_CALLS=12`, `MAX_COST_RESEARCH_DESTINATIONS=3` and
+   `COST_RESEARCH_MAX_SEARCHES=2`. Arithmetic to expect: 30 candidates × 2 searches = 60
+   searches per cold search, i.e. about 16 cold searches per month; repeats cost nothing.
+   DeepSeek: ~30 extractions per cold search at roughly 4–6k input tokens each, counted in
+   `llm_tokens`. Tavily search/extract credit costs are re-verified against the public plan
+   before the defaults are fixed.
+5. **Scoring.** `budget` becomes deterministic from the total range: `within` when
+   `total_max <= budget`, `over` when `total_min > budget`, linear interpolation between the
+   two ends otherwise; null when a mandatory cost is unknown. `interests` uses the researched
+   fit when present and falls back to the curated profile, labelled by source. The `budget` and
+   `interests` sliders are enabled; `context` stays off.
+6. **Popup.** The card popup gains sourced highlights (activities, events overlapping the
+   travel dates, food), each linked and dated, next to the existing cost breakdown. Bounded
+   inline (≤5 highlights plus sources) so history snapshots stay small; the full snippet list
+   stays in `destination_reports`.
+7. **Orchestration** changes from discovery → climate → score → shortlist(research) to
+   discovery → climate → research (all candidates) → score → shortlist confirmation. Cold
+   latency grows to roughly 20–40 s at concurrency 4–6; the two-phase SSE variant is deferred.
+8. **Fixture mode** gains a synthetic report so the popup and the budget component are demoable
+   without keys, clearly labelled as synthetic.
+
+**Out of scope here:** LangGraph synthesis, the cited prose report and contextual chat stay in
+P3; P2e stores evidence and structured extraction, it does not write reports.
 
 ## Deferred improvement — adaptive destination profiling (after P0–P4)
 

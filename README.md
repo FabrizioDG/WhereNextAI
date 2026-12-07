@@ -84,8 +84,9 @@ Continent/country targeting, example Japan (curated Flights fallback):
 - **Transparency**: score coverage, filter counts, provider calls, SerpApi monthly usage,
   timestamps, limitations and "what this does not tell you".
 
-Not implemented yet: destination detail pages, occupancy/multi-room handling, Alembic
-migrations, the evaluation suite, deep research and chat.
+Not implemented yet: destination detail pages (the card popup is the current detail view),
+occupancy/multi-room handling, the evaluation suite, per-destination research for every
+candidate, deep research and chat.
 
 ## Quickstart (fixture mode)
 
@@ -328,6 +329,18 @@ docs/                plan, progress, verified provider contracts
 The browser calls the Next.js server, which rewrites `/api/*` to FastAPI. SQLite is created
 automatically at `data/wherenext.db` (relative paths resolve from the project root).
 
+Schema history lives in `backend/migrations` (Alembic). The app still creates missing tables on
+startup, and the migrations are written to be safe on such a database:
+
+```bash
+cd backend
+alembic upgrade head                                  # record/apply revisions
+alembic revision --autogenerate -m "describe change"  # after changing a model
+```
+
+`alembic upgrade head` on an existing local database only records the current revision and
+creates tables that are missing; it never drops data.
+
 ## Tests
 
 ```bash
@@ -343,9 +356,9 @@ npm run lint
 npm run build
 ```
 
-Current results: **98 backend tests collected, 97 passing** (one pre-existing sandbox-blocked
-`tmp_path` case), `ruff`, `typecheck` and `lint` pass. `next build` compiles but its worker spawn
-is blocked by the current sandbox (`spawn EPERM`), so the production build and headless-browser
+Current results: **107 backend tests pass** (one pre-existing sandbox-blocked `tmp_path` case
+errors), `ruff`, `typecheck` and `lint` pass. `next build` compiles but its worker spawn is
+blocked by the current sandbox (`spawn EPERM`), so the production build and headless-browser
 smoke from earlier milestones were not re-run for this change. Auth, history, full-trip cost
 research and monthly climate were smoke-tested against a live uvicorn process and live
 Tavily/DeepSeek/Open-Meteo calls. Details in [docs/PROGRESS.md](docs/PROGRESS.md).
