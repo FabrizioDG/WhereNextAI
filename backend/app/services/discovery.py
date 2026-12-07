@@ -278,7 +278,7 @@ async def _live_search(
             "SERPAPI_KEY is not configured. Add it to .env or use DATA_MODE=fixture."
         )
 
-    usage = SerpApiUsage()
+    usage = get_usage_service().serpapi
     monthly_remaining = usage.remaining(settings.serpapi_monthly_cap)
     max_calls = min(settings.max_travel_provider_requests, monthly_remaining)
     if max_calls <= 0:

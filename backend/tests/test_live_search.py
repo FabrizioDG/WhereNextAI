@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import shutil
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -395,3 +398,27 @@ def test_usage_counter_persists_and_respects_cap(tmp_path):
     assert usage.remaining(2) == 1
     assert usage.record(1) == 2
     assert usage.remaining(2) == 0
+
+
+def test_live_search_without_injected_providers_shares_usage_counter(monkeypatch):
+    """Guards the no-injection path: the cap check must use the shared, path-backed counter."""
+    from app.services import discovery as discovery_module
+    from app.services.usage import UsageService
+
+    usage_dir = Path(__file__).parents[1] / "data" / f"usage-test-{os.urandom(4).hex()}"
+    usage_dir.mkdir(parents=True)
+    service = UsageService(usage_dir)
+    monkeypatch.setattr(discovery_module, "get_usage_service", lambda: service)
+    monkeypatch.setattr(
+        discovery_module, "SerpApiExploreProvider", lambda *a, **k: FakeDiscovery(build_candidate())
+    )
+    monkeypatch.setattr(discovery_module, "OpenMeteoClimateProvider", lambda *a, **k: FakeClimate())
+    monkeypatch.setattr(discovery_module, "SerpApiFlightsProvider", lambda *a, **k: None)
+    monkeypatch.setattr(discovery_module, "SerpApiHotelsProvider", lambda *a, **k: None)
+
+    try:
+        response = asyncio.run(run_search(build_request(), live_settings()))
+        assert response.meta.serpapi_monthly_used == 1
+        assert service.serpapi.count() == 1
+    finally:
+        shutil.rmtree(usage_dir, ignore_errors=True)
