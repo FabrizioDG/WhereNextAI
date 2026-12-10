@@ -497,7 +497,7 @@ export function DiscoveryPanel({
                 }`
               : response
                 ? "Fixture mode: no provider calls, synthetic fares and cost ranges."
-                : "Live or fixture mode is set by DATA_MODE on the server. Live mode can take ~20 seconds."}
+                : "Live or fixture mode is set by DATA_MODE on the server. A cold live search researches every candidate and can take a minute or more; repeat searches reuse the cache."}
           </p>
           <button
             type="submit"
@@ -514,7 +514,12 @@ export function DiscoveryPanel({
           role="alert"
           className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300"
         >
-          {error}
+          <p>{error}</p>
+          <p className="mt-1 text-xs text-red-200/70">
+            A live search can run for over a minute. If the connection failed while it was
+            still working, the run keeps going on the server and is saved: check History
+            before searching again.
+          </p>
         </div>
       ) : null}
 

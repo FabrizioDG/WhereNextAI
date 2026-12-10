@@ -105,6 +105,12 @@ Neon suspends compute after 5 minutes of inactivity and resumes on the next conn
   database needs no manual schema step.
 - Everything persisted is portable SQL: users, sessions, search history, provider cache and the
   `destination_reports` evidence store.
+- Long searches are proxied through Next, and that proxy aborts after 30 s by default. A cold
+  live search (destination research for every candidate) takes longer, which used to show a
+  false 500 in the browser while the backend finished and saved the run;
+  `experimental.proxyTimeout` in [`next.config.ts`](../frontend/next.config.ts) now allows
+  300 s. Render's own limit is far higher (HTTP responses up to 100 minutes), so the proxy was
+  the constraint.
 
 ## 5. What is not persisted (and why it does not matter much)
 

@@ -55,6 +55,33 @@ highlights in the popup) and A5 (dirty-evidence tests) are implemented and teste
 was updated with the new Tavily limits. Next is P3 (deep research + chat) or the P4 evaluation
 suite, which needs its own harness (`evals/`, 20–50 reproducible cases).
 
+## Latest changes — 2026-12-10
+
+### False 500 at the end of long searches (Next rewrite proxy timeout)
+
+**Why.** Live searches showed `Request failed (HTTP 500)` in the UI while the backend kept
+working and the run appeared in History a few seconds later. It happened locally and on the
+Render deployment, so it was not the dev server.
+
+**Root cause.** The browser never talks to FastAPI directly: `/api/*` goes through the Next.js
+rewrite proxy, which is Next's `proxyRequest` with `proxyTimeout: proxyTimeout || 30000`
+(`node_modules/next/dist/server/lib/router-utils/proxy-request.js`). A search that takes longer
+than 30 s produces no bytes for the whole duration, so the proxy aborts and answers 500 while
+uvicorn finishes the request and commits the history row. Render is not the limit here: its web
+services allow responses up to 100 minutes, and the free instance does not cut at 30 s either
+([Render: 30-second timeouts](https://render.com/articles/why-does-my-render-app-time-out-after-30-seconds)).
+
+**What changed.** `frontend/next.config.ts` sets `experimental.proxyTimeout: 300_000` (Next
+exposes this knob; default is 30 s) so a cold live search, which now researches every candidate
+at concurrency 4, can finish. The error banner also says that a failed connection does not stop
+the run and that History should be checked before retrying, which is what actually happens on
+the server. The form hint no longer claims ~20 seconds.
+
+**Known limits.** 300 s is a ceiling, not a guarantee: a pathological run (slow provider plus
+retries) could still exceed it, and the browser waits without intermediate progress. The durable
+fix is an asynchronous search (submit → job id → poll/SSE progress), which is also what the P3
+progress stream needs; this change is the minimal fix for the false failure.
+
 ## Latest changes — 2026-12-07
 
 ### Hybrid discovery: Explore names the destinations, Flights prices the dates
