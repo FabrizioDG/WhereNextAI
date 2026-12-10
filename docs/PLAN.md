@@ -51,7 +51,7 @@ cases are covered as pytest tests rather than a separate harness.**
    calls when weights change.
 6. **Map and cards**: MapLibre with demo-tile attribution; cards show climate, flight, fare,
    coverage, component scores and source links.
-7. **Cost guards**: SerpApi monthly file-backed cap, per-run call limit, TTL caches, provider
+7. **Cost guards**: SerpApi monthly cap reconciled with the provider account, per-run call limit, TTL caches, provider
    call counts in the response.
 8. **Tests**: 21 backend tests including live-provider parsing with mocked HTTP, scoring
    renormalization, duration/date filters, usage counter; browser smoke in fixture and live
@@ -287,8 +287,9 @@ searches per month and asked for the research to be stored so it is never paid t
    sources and `fetched_at`; TTL 90 days, complete rows reused, so repeating a search makes no
    Tavily or LLM call. Events carry their own date and are dropped when they fall outside the
    travel window.
-4. **Budgets, not a free-for-all.** `TAVILY_MONTHLY_CAP=1000` on the existing
-   `data/usage/tavily.json` counter, plus `TAVILY_SEARCHES_PER_RUN` (default 80) and
+4. **Budgets, not a free-for-all.** `TAVILY_MONTHLY_CAP=1000` on the persisted
+   `usage_counters` row (SerpApi and Tavily are reconciled with the providers' own account
+   endpoints), plus `TAVILY_SEARCHES_PER_RUN` (default 80) and
    `LLM_CALLS_PER_RUN` (default 40) as loop breakers. This replaces `MAX_TAVILY_CALLS=12`,
    `MAX_COST_RESEARCH_DESTINATIONS=3` and `COST_RESEARCH_MAX_SEARCHES=2`. Arithmetic to expect:
    30 candidates × 2 searches = 60 searches per cold search, i.e. about 16 cold searches per

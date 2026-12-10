@@ -1,7 +1,7 @@
 # Progress — WhereNext AI
 
-_Last updated: 2026-12-07 (last implemented slice: discovery moved from Google Travel Explore to
-date-specific Google Flights)._
+_Last updated: 2026-12-10 (last implemented slice: provider usage comes from the providers'
+account endpoints and is persisted in Neon)._
 
 ## Status at a glance
 
@@ -13,9 +13,9 @@ date-specific Google Flights)._
 | Fixture mode | 17-city synthetic dataset with synthetic climate, cost ranges and search history; no keys, no provider calls |
 | Accounts | local SQLite accounts, scrypt hashes, HttpOnly session cookies, admin manages sign-ins; first admin from `ADMIN_EMAIL`/`ADMIN_PASSWORD` |
 | Costs | researched min–max ranges inside `destination_reports` (destination + travel year + month + prompt version), reused for 90 days (partial 30) |
-| Tests | **141 backend tests collected: 140 pass** (1 sandbox-blocked `tmp_path` case errors) |
-| Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
-| SerpApi usage | **202 / 250** searches in 2026-12 (`data/usage/serpapi.json`, after the hybrid live smokes) |
+| Tests | **144 backend tests: 144 pass** |
+| Checks | `ruff check` pass; `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
+| SerpApi usage | **provider-reported**: 208 / 250 searches in 2026-12 on the key in the local `.env` (the deployed key may differ); Tavily 458 / 1000 |
 | Next | P3 (deep research + chat) or the P4 evaluation suite; P2e is complete |
 
 ## Planned next slice — P2d/P2e (decided 2026-12-07; A1 and A2 implemented)
@@ -1144,3 +1144,48 @@ web services, so the deployment costs $0 for personal use.
 - Not verified: no live Neon/Render deployment from this session (no account, no approval), so the
   connection string, TLS and pooled-endpoint behaviour are checked against the vendor docs and the
   driver's parameter parsing, not against a running database.
+
+## Provider usage: Neon, not ephemeral JSON — 2026-12-10
+
+**Symptom.** The header strip read `0 / 250`, `0 / 1K`, `0 / 10K` after several live runs.
+
+**Cause.** The counters were JSON files under `DATA_DIR/usage/` (`serpapi.json`, `tavily.json`,
+`openmeteo.json`). The Render free service has no disk, so every deploy, restart or wake-up
+started from scratch and the strip showed a fresh month. Neon had no usage table at all, and it
+was also missing `search_jobs` and `alembic_version`: the deployed schema had always come from
+`Base.metadata.create_all`, never from Alembic. So nothing had been lost to a missing migration;
+the table never existed.
+
+**Fix.**
+
+- New `usage_counters` table (`provider` primary key, `period`, `used`, `updated_at`) and model,
+  plus Alembic revision **0004**. `UsageService` now reads and writes that table through
+  `UsageStore`: an atomic `INSERT … ON CONFLICT DO UPDATE` on both Postgres and SQLite, with the
+  counter restarting when the period key (`YYYY-MM` or `YYYY-MM-DD`) changes.
+- `/api/usage` prefers the providers' own account numbers through the new
+  `ProviderUsageService` (60 s in-process cache, failures fall back to the database):
+  - SerpApi `GET https://serpapi.com/account.json` → `this_month_usage`, `searches_per_month`;
+  - Tavily `GET https://api.tavily.com/usage` → `account.plan_usage`, `account.plan_limit`.
+  - The displayed limit is `min(provider plan, self-imposed cap)`. The provider value is written
+    back to the database so the per-run budget guards read the same number as the header, not a
+    counter that restarted with the last deploy.
+- Open-Meteo publishes no usage endpoint, so its daily request count stays local — now in
+  `usage_counters` instead of the ephemeral file.
+- Applied `alembic upgrade head` to the Neon project from the request: it created
+  `search_jobs`, `usage_counters` and `alembic_version` (at 0004) and left the existing rows
+  untouched. The atomic upsert and the period rollover were exercised against Neon directly.
+- Local smoke of `GET /api/usage` with the real keys: SerpApi 208 / 250, Tavily 458 / 1000,
+  Open-Meteo 0 / 10 000, DeepSeek balance $1.70. The local SerpApi key reports 208 searches,
+  not 34: the number shown after deploying will be whatever the Render key reports, which is
+  the point of reading the provider instead of a local estimate.
+
+**Checks.** `ruff check` clean; `pytest tests -q -p no:cacheprovider` → **144 passed**. The
+previously sandbox-blocked `tmp_path` test no longer uses a filesystem, so the suite has no known
+error. New `tests/test_provider_usage.py` covers both response parsers; `tests/test_usage.py`
+covers the database counter, period reset and the provider-wins/sync behaviour of the endpoint.
+
+**Not done.** No redeploy: pushing to Render needs explicit approval, so the live strip keeps
+running the old file-counter code until the next deploy. The Neon schema is already updated;
+`init_db` (`create_all`) will also create `usage_counters` on boot if a deployment starts before
+the migration is run elsewhere.
+

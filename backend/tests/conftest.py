@@ -24,7 +24,7 @@ os.environ["SESSION_COOKIE_SECURE"] = "false"
 
 from app.db import Base, get_engine, get_session_factory, init_db  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models.orm import User  # noqa: E402
+from app.models.orm import UsageCounter, User  # noqa: E402
 from app.services import auth as auth_service  # noqa: E402
 
 TEST_PASSWORD = "tester-password"
@@ -43,6 +43,16 @@ def _database():
 def _reset_login_throttle():
     # The in-process throttle is module state; every test must start clean.
     auth_service._login_failures.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_usage_counters():
+    # Usage counters live in the shared test database now, so a test must not inherit the
+    # previous one's counts (or leak its own).
+    with get_session_factory()() as session:
+        session.query(UsageCounter).delete()
+        session.commit()
     yield
 
 

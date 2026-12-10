@@ -167,8 +167,9 @@ dates) or up to 10 Flights lookups on the destinations Explore named (when they 
 per-run cap is 14; turning on "Hotel estimates" adds up to 3 Hotels searches, so lodging is
 only paid for when it is wanted. Expect ~36 Open-Meteo requests for 12 destinations × 3 years.
 It takes a few seconds on a cold cache and near-zero provider calls on a repeat.
-The SerpApi monthly counter is stored in `data/usage/serpapi.json`; the cache, accounts and
-search history live in `data/wherenext.db`.
+The SerpApi and Tavily counters are read from the providers' account endpoints (SerpApi
+`/account.json`, Tavily `/usage`) and stored in the `usage_counters` table next to the cache,
+accounts and search history in `data/wherenext.db` (Neon when deployed).
 
 `DATA_MODE=fixture` is the safe default. Live mode is never a silent fallback: a missing key
 or exhausted monthly cap returns a clear `503`.
@@ -395,9 +396,10 @@ and live Tavily/DeepSeek/Open-Meteo calls. Details in [docs/PROGRESS.md](docs/PR
 
 ## Provider and cost limits
 
-- **SerpApi**: free 250 searches/month. Every HTTP call is counted in
-  `data/usage/serpapi.json` and the app stops at `SERPAPI_MONTHLY_CAP`. Identical requests
-  are served from SQLite for 1h (Flights) or 6h (Hotels).
+- **SerpApi**: free 250 searches/month. Usage is reported by `serpapi.com/account.json` and
+  persisted in `usage_counters`; the app stops at `SERPAPI_MONTHLY_CAP` (or the provider plan,
+  whichever is lower). Identical requests are served from SQLite for 1h (Flights) or 6h
+  (Hotels).
 - **Open-Meteo**: free non-commercial tier, 10,000 weighted calls/day; historical summaries
   cached 180 days; the 12-month climatology adds one archive request per shortlisted
   destination, cached 180 days.
@@ -448,9 +450,11 @@ Flight-provider alternatives to SerpApi, compared: [docs/FLIGHT_PROVIDER_OPTIONS
   coding harness). The strip shows that balance; DeepSeek token counts remain per-search
   diagnostics in the results, not a monthly counter. Open-Meteo quotas are weighted, while the
   strip counts HTTP requests and marks that figure approximate.
-- **Provider counters are file-backed**: on a host without a persistent disk (the free Render
-  deployment) the SerpApi/Tavily/Open-Meteo counters reset on every deploy, restart or wake-up,
-  so the strip can under-report. The providers' own free quotas are still the hard stop.
+- **Provider counters**: SerpApi and Tavily report account usage themselves and the app caches
+  those values for a minute; the `usage_counters` table persists them and the Open-Meteo request
+  count, so a redeploy no longer resets the strip. If a provider usage call fails, the stored
+  counter is shown and can be stale until the provider answers again; the provider quotas remain
+  the hard stop.
 - **Shortlist is 3**, not 5, to stay inside the per-run provider budget; there is no separate
   destination page yet (the 12-month climate strip lives on the cards).
 - **Hotel filters** are limited to what Google Hotels exposes: rating thresholds 3.5/4.0/4.5,

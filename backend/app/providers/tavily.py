@@ -3,9 +3,10 @@ from __future__ import annotations
 import httpx
 from pydantic import BaseModel
 
-from app.providers.http import ProviderError, post_json
+from app.providers.http import ProviderError, get_json, post_json
 
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
+TAVILY_USAGE_URL = "https://api.tavily.com/usage"
 MAX_RESULTS = 8
 SNIPPET_CHARS = 1200
 
@@ -15,6 +16,27 @@ class TavilyResult(BaseModel):
     url: str
     content: str
     published_date: str | None = None
+
+
+async def fetch_usage(
+    api_key: str, *, client: httpx.AsyncClient
+) -> tuple[int, int | None] | None:
+    """Account credits used in the current billing cycle. Returns (used, plan limit)."""
+    payload = await get_json(
+        client,
+        TAVILY_USAGE_URL,
+        {},
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=5,
+    )
+    account = payload.get("account")
+    if not isinstance(account, dict):
+        return None
+    used = account.get("plan_usage")
+    if not isinstance(used, int) or isinstance(used, bool) or used < 0:
+        return None
+    limit = account.get("plan_limit")
+    return used, limit if isinstance(limit, int) and limit > 0 else None
 
 
 class TavilySearch:

@@ -88,7 +88,8 @@ Neon suspends compute after 5 minutes of inactivity and resumes on the next conn
   each researched destination. The stream goes through the same Next proxy
   (`/api/search/jobs/*`), which streams `text/event-stream` and keeps it alive with a heartbeat.
   Reloading the tab reattaches to the run; the result is in **History** as soon as it finishes.
-- The usage strip should start counting SerpApi calls.
+- The usage strip matches the SerpApi/Tavily dashboards (it reads their account endpoints), and
+  it still shows the same numbers after a **Restart** (`usage_counters` in Neon).
 - **Services → wherenext-api → Restart**, then reload **History**: the search must still be
   listed. This proves the data is in Neon and not on Render's ephemeral disk.
 - Restart Neon's compute in the Neon console and reload; `pool_pre_ping` reconnects the app
@@ -107,8 +108,8 @@ Neon suspends compute after 5 minutes of inactivity and resumes on the next conn
   (`prepare_threshold=None`), because Neon's pooler is PgBouncer in transaction mode.
 - The app creates missing tables (`Base.metadata.create_all`) on every boot, so a fresh Neon
   database needs no manual schema step.
-- Everything persisted is portable SQL: users, sessions, search history, provider cache and the
-  `destination_reports` evidence store.
+- Everything persisted is portable SQL: users, sessions, search history, provider cache,
+  `destination_reports`, `search_jobs` and the `usage_counters`.
 - Long searches are proxied through Next, and that proxy aborts after 30 s by default. A cold
   live search (destination research for every candidate) takes longer, which used to show a
   false 500 in the browser while the backend finished and saved the run;
@@ -116,17 +117,22 @@ Neon suspends compute after 5 minutes of inactivity and resumes on the next conn
   300 s. Render's own limit is far higher (HTTP responses up to 100 minutes), so the proxy was
   the constraint.
 
-## 5. What is not persisted (and why it does not matter much)
+## 5. Where the provider usage lives
 
-The provider usage counters (SerpApi/Tavily/Open-Meteo) are JSON files under `data/usage/`, which
-is ephemeral on Render Free: they reset on every deploy, restart or wake-up, and the header strip
-shows a fresh month. The real limits still apply at the provider (SerpApi free = 250 searches per
-month, Tavily free = 1,000 credits), so nothing can overspend on a free tier; only the in-app
-guard is optimistic. If that becomes annoying, the counters can be moved into Postgres — see the
-next step in `docs/PROGRESS.md`.
+Provider usage now survives restarts. SerpApi and Tavily numbers come from the providers' own
+account endpoints (`GET /account.json`, `GET /usage`), cached for a minute, so they match the
+dashboards and cannot reset with a deploy. The same values are written to the `usage_counters`
+table in Neon, together with the Open-Meteo daily request count (Open-Meteo has no usage
+endpoint), so the per-run budget guard also reads a value that survives a deploy. If a provider
+call fails, `/api/usage` falls back to the stored counter, which can be stale until the provider
+answers again.
 
 Search history, accounts, the climate/flight cache and the researched destination reports are all
 in Neon and survive restarts.
+
+The Alembic history is kept current on the deployed database (`alembic upgrade head`, currently
+0004). The app still calls `create_all` on boot, so a fresh database needs no manual step; the
+migration matters when the schema changes on a populated one.
 
 ## 6. Operations
 

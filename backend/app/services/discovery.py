@@ -4,6 +4,7 @@ import logging
 from datetime import UTC, datetime
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import Settings
 from app.db import get_cache
@@ -601,7 +602,7 @@ async def _execute_live(
     if usage is not None:
         try:
             serpapi_used = usage.record(serpapi_calls)
-        except OSError:
+        except (OSError, SQLAlchemyError):
             logger.warning("Could not persist SerpApi usage counter")
             serpapi_used = usage.count()
         try:
@@ -609,7 +610,7 @@ async def _execute_live(
                 tavily_credits=tavily_calls,
                 open_meteo_requests=climate_result.provider_calls + monthly.provider_calls,
             )
-        except OSError:
+        except (OSError, SQLAlchemyError):
             logger.warning("Could not persist provider usage counters")
 
     shortlist_ids = [

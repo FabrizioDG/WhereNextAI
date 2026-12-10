@@ -17,6 +17,7 @@ from app.providers.http import ProviderError, get_json
 logger = logging.getLogger(__name__)
 
 SERPAPI_URL = "https://serpapi.com/search"
+SERPAPI_ACCOUNT_URL = "https://serpapi.com/account.json"
 EXPLORE_CACHE = TTLCache(ttl_seconds=3600)
 EXPLORE_CACHE_TTL = 3600
 
@@ -62,6 +63,20 @@ def _price(candidate: Candidate) -> float:
     if candidate.flight and candidate.flight.price is not None:
         return candidate.flight.price
     return float("inf")
+
+
+async def fetch_account_usage(
+    api_key: str, *, client: httpx.AsyncClient
+) -> tuple[int, int | None] | None:
+    """Account-level searches used this month, free endpoint. Returns (used, monthly limit)."""
+    payload = await get_json(
+        client, SERPAPI_ACCOUNT_URL, {"api_key": api_key}, timeout=5
+    )
+    used = payload.get("this_month_usage")
+    if not isinstance(used, int) or isinstance(used, bool) or used < 0:
+        return None
+    limit = payload.get("searches_per_month")
+    return used, limit if isinstance(limit, int) and limit > 0 else None
 
 
 class SerpApiExploreProvider:

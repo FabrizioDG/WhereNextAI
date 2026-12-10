@@ -5,7 +5,6 @@ import json
 import os
 import time
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 
 import httpx
 from sqlalchemy import select
@@ -729,31 +728,25 @@ def test_monthly_tavily_cap_limits_the_research_budget(monkeypatch):
     from app.services import discovery as discovery_module
     from app.services.usage import UsageService
 
-    directory = Path(__file__).parents[1] / "data" / f"usage-{os.urandom(4).hex()}"
-    try:
-        usage = UsageService(directory)
-        usage.tavily.record(980)  # 20 searches left of the 1,000 monthly cap
-        monkeypatch.setattr(discovery_module, "get_usage_service", lambda: usage)
+    usage = UsageService()
+    usage.tavily.record(980)  # 20 searches left of the 1,000 monthly cap
+    monkeypatch.setattr(discovery_module, "get_usage_service", lambda: usage)
 
-        settings = Settings(
-            data_mode="fixture",
-            tavily_api_key="key",
-            deepseek_api_key="key",
-            tavily_monthly_cap=1000,
-            tavily_searches_per_run=80,
-        )
+    settings = Settings(
+        data_mode="fixture",
+        tavily_api_key="key",
+        deepseek_api_key="key",
+        tavily_monthly_cap=1000,
+        tavily_searches_per_run=80,
+    )
 
-        async def build():
-            async with httpx.AsyncClient() as client:
-                return discovery_module._build_researcher(
-                    settings, client=client, cache=TTLCache(ttl_seconds=60)
-                )
+    async def build():
+        async with httpx.AsyncClient() as client:
+            return discovery_module._build_researcher(
+                settings, client=client, cache=TTLCache(ttl_seconds=60)
+            )
 
-        researcher = asyncio.run(build())
-    finally:
-        import shutil
-
-        shutil.rmtree(directory, ignore_errors=True)
+    researcher = asyncio.run(build())
 
     assert researcher is not None
     # 20 remaining searches / 2 searches per destination.

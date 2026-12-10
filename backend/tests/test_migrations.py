@@ -37,10 +37,11 @@ def test_baseline_tables_cover_the_models():
     tables = baseline._tables()
 
     # 0001 is the schema as it was before these slices: destination_reports arrives in 0002,
-    # search_jobs in 0003.
+    # search_jobs in 0003, usage_counters in 0004.
     assert set(tables) == set(Base.metadata.tables) - {
         "destination_reports",
         "search_jobs",
+        "usage_counters",
     }
 
     for name, frozen in tables.items():
@@ -59,10 +60,10 @@ def test_upgrade_head_is_idempotent_on_a_database_created_by_create_all():
 
     engine = get_engine()
     tables = set(sa.inspect(engine).get_table_names())
-    assert {"destination_reports", "search_jobs", "alembic_version"} <= tables
+    assert {"destination_reports", "search_jobs", "usage_counters", "alembic_version"} <= tables
 
     with engine.connect() as connection:
         revision = connection.execute(
             sa.text("SELECT version_num FROM alembic_version")
         ).scalar_one()
-    assert revision == "0003"
+    assert revision == "0004"

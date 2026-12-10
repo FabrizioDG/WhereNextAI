@@ -48,8 +48,8 @@ class Settings(BaseSettings):
     tavily_monthly_cap: int = 1000
     open_meteo_daily_request_cap: int = 10_000
 
-    # Mutable runtime files: the SQLite database (when DATABASE_URL is unset) and the usage
-    # counters. Point it at the mounted disk when deployed (for example /var/data on Render).
+    # Mutable runtime files: the SQLite database (when DATABASE_URL is unset). The provider
+    # usage counters live in that database too, so a mounted disk only holds the SQLite file.
     data_dir: Path = PROJECT_ROOT / "data"
     # None means "sqlite:///<data_dir>/wherenext.db"; any SQLAlchemy URL wins when set.
     database_url: str | None = None

@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import shutil
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -574,8 +571,8 @@ def test_open_meteo_calls_are_not_requested_without_candidates():
     assert response.meta.provider_calls == 1
 
 
-def test_usage_counter_persists_and_respects_cap(tmp_path):
-    usage = SerpApiUsage(tmp_path / "usage.json")
+def test_usage_counter_persists_and_respects_cap():
+    usage = SerpApiUsage("synthetic-serpapi")
 
     assert usage.remaining(2) == 2
     assert usage.record(1) == 1
@@ -585,7 +582,7 @@ def test_usage_counter_persists_and_respects_cap(tmp_path):
 
 
 def test_live_search_without_injected_providers_shares_usage_counter(monkeypatch):
-    """Guards the no-injection path: the cap check must use the shared, path-backed counter."""
+    """Guards the no-injection path: the cap check must use the shared, database-backed counter."""
     from app.services import discovery as discovery_module
     from app.services.usage import UsageService
 
@@ -610,9 +607,7 @@ def test_live_search_without_injected_providers_shares_usage_counter(monkeypatch
                 fetched_at=datetime.now(UTC),
             )
 
-    usage_dir = Path(__file__).parents[1] / "data" / f"usage-test-{os.urandom(4).hex()}"
-    usage_dir.mkdir(parents=True)
-    service = UsageService(usage_dir)
+    service = UsageService()
     monkeypatch.setattr(discovery_module, "get_usage_service", lambda: service)
     monkeypatch.setattr(
         discovery_module, "SerpApiExploreProvider", lambda *a, **k: FakeDiscovery(build_candidate())
@@ -621,13 +616,10 @@ def test_live_search_without_injected_providers_shares_usage_counter(monkeypatch
     monkeypatch.setattr(discovery_module, "SerpApiFlightsProvider", lambda *a, **k: Flights())
     monkeypatch.setattr(discovery_module, "SerpApiHotelsProvider", lambda *a, **k: None)
 
-    try:
-        response = asyncio.run(run_search(build_request(), live_settings()))
-        # One Explore call plus the shortlist fare confirmation.
-        assert response.meta.serpapi_monthly_used == 2
-        assert service.serpapi.count() == 2
-    finally:
-        shutil.rmtree(usage_dir, ignore_errors=True)
+    response = asyncio.run(run_search(build_request(), live_settings()))
+    # One Explore call plus the shortlist fare confirmation.
+    assert response.meta.serpapi_monthly_used == 2
+    assert service.serpapi.count() == 2
 
 
 class FakeResearcher:
