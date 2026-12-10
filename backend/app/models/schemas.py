@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
@@ -493,3 +493,21 @@ class HistoryPage(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+SearchJobStatus = Literal["queued", "running", "done", "failed"]
+
+
+class SearchJobStart(BaseModel):
+    """Handed back immediately so the browser can stream the run instead of waiting on it."""
+
+    id: str
+    status: SearchJobStatus
+
+
+class SearchJobState(BaseModel):
+    id: str
+    status: SearchJobStatus
+    progress: dict[str, Any] | None = None
+    error: str | None = None
+    result: SearchResponse | None = None

@@ -84,7 +84,11 @@ Neon suspends compute after 5 minutes of inactivity and resumes on the next conn
 
 - `https://<frontend>/api/health` → `{"status":"ok","mode":"live",...}` (public, goes through the
   Next.js proxy).
-- Run one search; the usage strip should start counting SerpApi calls.
+- Run one search: the form returns at once and a live progress card lists discovery, climate and
+  each researched destination. The stream goes through the same Next proxy
+  (`/api/search/jobs/*`), which streams `text/event-stream` and keeps it alive with a heartbeat.
+  Reloading the tab reattaches to the run; the result is in **History** as soon as it finishes.
+- The usage strip should start counting SerpApi calls.
 - **Services → wherenext-api → Restart**, then reload **History**: the search must still be
   listed. This proves the data is in Neon and not on Render's ephemeral disk.
 - Restart Neon's compute in the Neon console and reload; `pool_pre_ping` reconnects the app

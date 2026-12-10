@@ -2,18 +2,25 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { CandidateCard } from "@/components/candidate-card";
+import { SearchProgress } from "@/components/search-progress";
 import { ShortlistTable } from "@/components/shortlist-table";
 import { DEFAULT_WEIGHTS, WeightControls } from "@/components/weight-controls";
-import { getHealth, searchDestinations } from "@/lib/api";
+import {
+  getHealth,
+  getSearchJob,
+  searchJobEventsUrl,
+  startSearchJob,
+} from "@/lib/api";
 import { CONTINENTS, countriesForContinent, type Continent } from "@/lib/countries";
 import { formatDateTime } from "@/lib/format";
 import { rankCandidates } from "@/lib/scoring";
 import type {
   BudgetScope,
   SearchDefaults,
+  SearchProgressEvent,
   SearchRequest,
   SearchResponse,
   WeightConfig,
@@ -118,6 +125,146 @@ export function DiscoveryPanel({
   const [climatePreference, setClimatePreference] = useState(
     climateKey(initialRequest?.climate_preferences ?? []),
   );
+  const [progressEvents, setProgressEvents] = useState<SearchProgressEvent[]>([]);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [connection, setConnection] = useState<"starting" | "streaming" | "reconnecting">(
+    "starting",
+  );
+  const streamRef = useRef<EventSource | null>(null);
+  const tickRef = useRef<number | null>(null);
+  const startedAtRef = useRef(0);
+  const finishedRef = useRef(false);
+
+  const JOB_STORAGE_KEY = "wherenext:search-job";
+
+  function stopStream() {
+    streamRef.current?.close();
+    streamRef.current = null;
+    if (tickRef.current !== null) {
+      window.clearInterval(tickRef.current);
+      tickRef.current = null;
+    }
+  }
+
+  function finishWith(result: SearchResponse) {
+    if (finishedRef.current) {
+      return;
+    }
+    finishedRef.current = true;
+    stopStream();
+    sessionStorage.removeItem(JOB_STORAGE_KEY);
+    setResponse(result);
+    setSnapshot(null);
+    setPending(false);
+    // A fresh result must not keep the history id in the URL, or a refresh would show the
+    // old snapshot again.
+    if (window.location.search.includes("history=")) {
+      window.history.replaceState(null, "", "/");
+    }
+    // Provider counters changed even if the stream broke on the way here.
+    window.dispatchEvent(new Event("wherenext:usage-changed"));
+  }
+
+  function failWith(message: string) {
+    if (finishedRef.current) {
+      return;
+    }
+    finishedRef.current = true;
+    stopStream();
+    sessionStorage.removeItem(JOB_STORAGE_KEY);
+    setError(message);
+    setPending(false);
+    window.dispatchEvent(new Event("wherenext:usage-changed"));
+  }
+
+  async function verifyJob(jobId: string) {
+    try {
+      const state = await getSearchJob(jobId);
+      if (finishedRef.current) {
+        return;
+      }
+      if (state.status === "done" && state.result) {
+        finishWith(state.result);
+        return;
+      }
+      if (state.status === "failed") {
+        failWith(state.error ?? "The search failed.");
+      }
+    } catch {
+      // Keep waiting: EventSource reconnects on its own and the poll above is a safety net.
+    }
+  }
+
+  function attachStream(jobId: string) {
+    stopStream();
+    finishedRef.current = false;
+    startedAtRef.current = Date.now();
+    setProgressEvents([]);
+    setElapsedSeconds(0);
+    setConnection("streaming");
+    const source = new EventSource(searchJobEventsUrl(jobId));
+    streamRef.current = source;
+    tickRef.current = window.setInterval(() => {
+      setElapsedSeconds(Math.round((Date.now() - startedAtRef.current) / 1000));
+    }, 1000);
+
+    source.addEventListener("progress", (raw) => {
+      const event = JSON.parse((raw as MessageEvent<string>).data) as SearchProgressEvent;
+      setProgressEvents((current) => [...current, event]);
+    });
+    source.addEventListener("done", (raw) => {
+      const payload = JSON.parse((raw as MessageEvent<string>).data) as {
+        result: SearchResponse;
+      };
+      finishWith(payload.result);
+    });
+    source.addEventListener("error", (raw) => {
+      const data = (raw as MessageEvent<string>).data;
+      if (data) {
+        // A server-sent "error" event carries the job's own failure message.
+        const payload = JSON.parse(data) as { message?: string };
+        failWith(payload.message ?? "The search failed.");
+        return;
+      }
+      // Transport hiccup: EventSource retries by itself; confirm against the API once.
+      setConnection("reconnecting");
+      void verifyJob(jobId);
+    });
+  }
+
+  // The run continues on the server; a reload reattaches to its stream instead of losing it.
+  useEffect(() => {
+    if (initialResponse) {
+      return;
+    }
+    const saved = sessionStorage.getItem(JOB_STORAGE_KEY);
+    if (!saved) {
+      return;
+    }
+    let cancelled = false;
+    getSearchJob(saved)
+      .then((state) => {
+        if (cancelled) {
+          return;
+        }
+        if (state.status === "done" && state.result) {
+          finishWith(state.result);
+        } else if (state.status === "failed") {
+          failWith(state.error ?? "The search failed.");
+        } else {
+          setPending(true);
+          attachStream(saved);
+        }
+      })
+      .catch(() => sessionStorage.removeItem(JOB_STORAGE_KEY));
+    return () => {
+      cancelled = true;
+    };
+    // Runs once: the handlers close over the initial props by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => stopStream, []);
 
   // The server decides whether hotel estimates are enabled; a disabled server must not
   // offer a lodging budget scope that it would never fulfil.
@@ -203,21 +350,20 @@ export function DiscoveryPanel({
 
     setPending(true);
     setError(null);
+    setResponse(null);
+    setProgressEvents([]);
+    setElapsedSeconds(0);
+    setConnection("starting");
+    finishedRef.current = false;
     try {
-      const nextResponse = await searchDestinations(payload);
-      setResponse(nextResponse);
-      setSnapshot(null);
-      // A fresh result must not keep the history id in the URL, or a refresh would
-      // show the old snapshot again.
-      if (window.location.search.includes("history=")) {
-        window.history.replaceState(null, "", "/");
-      }
+      // The endpoint returns a job id at once; progress arrives over SSE, so a slow search
+      // never looks like a failed request and the browser is not stuck on one long call.
+      const started = await startSearchJob(payload);
+      sessionStorage.setItem(JOB_STORAGE_KEY, started.id);
+      attachStream(started.id);
     } catch (err) {
-      setResponse(null);
-      setError(err instanceof Error ? err.message : "Search failed");
-    } finally {
       setPending(false);
-      // Provider counters may have changed even when the search failed.
+      setError(err instanceof Error ? err.message : "Search failed");
       window.dispatchEvent(new Event("wherenext:usage-changed"));
     }
   }
@@ -516,11 +662,18 @@ export function DiscoveryPanel({
         >
           <p>{error}</p>
           <p className="mt-1 text-xs text-red-200/70">
-            A live search can run for over a minute. If the connection failed while it was
-            still working, the run keeps going on the server and is saved: check History
-            before searching again.
+            A run that already started keeps going on the server and is saved to History when
+            it finishes.
           </p>
         </div>
+      ) : null}
+
+      {pending ? (
+        <SearchProgress
+          events={progressEvents}
+          elapsedSeconds={elapsedSeconds}
+          connection={connection}
+        />
       ) : null}
 
       {!response && !error && !pending ? (

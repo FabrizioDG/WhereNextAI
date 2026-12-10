@@ -227,6 +227,34 @@ export interface SearchResponse {
   meta: SearchMeta;
 }
 
+export type SearchJobStatus = "queued" | "running" | "done" | "failed";
+
+export interface SearchProgressEvent {
+  type: "progress";
+  stage: "discovery" | "climate" | "research" | "shortlist" | "rendering" | string;
+  message: string;
+  elapsed_s?: number;
+  count?: number;
+  done?: number;
+  total?: number;
+  destination?: string;
+  cached?: boolean;
+  failed?: boolean;
+}
+
+export interface SearchJobStart {
+  id: string;
+  status: SearchJobStatus;
+}
+
+export interface SearchJobState {
+  id: string;
+  status: SearchJobStatus;
+  progress: SearchProgressEvent | null;
+  error: string | null;
+  result: SearchResponse | null;
+}
+
 export interface Health {
   status: "ok";
   mode: DataMode;

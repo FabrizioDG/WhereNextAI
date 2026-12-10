@@ -3,6 +3,8 @@ import type {
   Health,
   HistoryPage,
   ProfileUpdate,
+  SearchJobStart,
+  SearchJobState,
   SearchRequest,
   SearchResponse,
   UsageResponse,
@@ -69,6 +71,23 @@ export function searchDestinations(request: SearchRequest): Promise<SearchRespon
     method: "POST",
     body: JSON.stringify(request),
   });
+}
+
+// --- Background search jobs --------------------------------------------------
+
+export function startSearchJob(request: SearchRequest): Promise<SearchJobStart> {
+  return apiRequest<SearchJobStart>("/api/search/jobs", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export function getSearchJob(id: string): Promise<SearchJobState> {
+  return apiRequest<SearchJobState>(`/api/search/jobs/${id}`);
+}
+
+export function searchJobEventsUrl(id: string): string {
+  return `/api/search/jobs/${id}/events`;
 }
 
 // --- Authentication ----------------------------------------------------------

@@ -699,6 +699,32 @@ def test_research_candidates_marks_the_ones_the_budget_skips():
     assert "skipped" in candidates[1].warnings[0]
 
 
+def test_research_candidates_reports_one_progress_event_per_destination():
+    candidates = [build_candidate(), build_candidate()]
+    researcher = build_researcher(max_destinations=2)
+    events: list[dict] = []
+
+    asyncio.run(
+        research_candidates(
+            candidates,
+            build_request(),
+            researcher,
+            progress=lambda **fields: events.append(fields),
+        )
+    )
+
+    research_events = [event for event in events if event["stage"] == "research"]
+    # One "starting" event plus one per researched destination, with a monotonically rising
+    # counter the UI can show as "n of total".
+    assert research_events[0]["done"] == 0
+    assert research_events[0]["total"] == 2
+    assert [event["done"] for event in research_events[1:]] == [1, 2]
+    assert {event["destination"] for event in research_events[1:]} == {
+        candidate.destination.name for candidate in candidates
+    }
+    assert all(event["failed"] is False for event in research_events[1:])
+
+
 def test_monthly_tavily_cap_limits_the_research_budget(monkeypatch):
     from app.services import discovery as discovery_module
     from app.services.usage import UsageService

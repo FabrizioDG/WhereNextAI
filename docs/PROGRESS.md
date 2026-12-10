@@ -13,7 +13,7 @@ date-specific Google Flights)._
 | Fixture mode | 17-city synthetic dataset with synthetic climate, cost ranges and search history; no keys, no provider calls |
 | Accounts | local SQLite accounts, scrypt hashes, HttpOnly session cookies, admin manages sign-ins; first admin from `ADMIN_EMAIL`/`ADMIN_PASSWORD` |
 | Costs | researched min–max ranges inside `destination_reports` (destination + travel year + month + prompt version), reused for 90 days (partial 30) |
-| Tests | **133 backend tests collected: 132 pass** (1 sandbox-blocked `tmp_path` case errors) |
+| Tests | **141 backend tests collected: 140 pass** (1 sandbox-blocked `tmp_path` case errors) |
 | Checks | `ruff check` pass, `npm run typecheck` pass, `npm run lint` pass; `next build` blocked by the sandbox (`spawn EPERM`, unchanged) |
 | SerpApi usage | **202 / 250** searches in 2026-12 (`data/usage/serpapi.json`, after the hybrid live smokes) |
 | Next | P3 (deep research + chat) or the P4 evaluation suite; P2e is complete |
@@ -81,6 +81,51 @@ the server. The form hint no longer claims ~20 seconds.
 retries) could still exceed it, and the browser waits without intermediate progress. The durable
 fix is an asynchronous search (submit → job id → poll/SSE progress), which is also what the P3
 progress stream needs; this change is the minimal fix for the false failure.
+
+### Asynchronous searches with a live progress stream
+
+**Why.** A cold live run researches every candidate and can take minutes, so holding one HTTP
+request open made a slow search look broken and left the browser with no feedback. The run also
+should not die with the tab.
+
+**What changed — backend:**
+
+- **`search_jobs` table** (`0003_search_jobs.py`, created by `create_all` on fresh DBs): job id,
+  owner, status (`queued`/`running`/`done`/`failed`), request, latest progress event, the full
+  response once finished, error. Rows are pruned after a day; the run still lands in
+  `search_history` through the same `record_search` path.
+- **Three endpoints** (`app/api/search_jobs.py`): `POST /api/search/jobs` returns `202` with an
+  id immediately and starts the run with `asyncio.create_task`; `GET /api/search/jobs/{id}`
+  returns status/progress/result for polling and reloads; `GET /api/search/jobs/{id}/events` is
+  an SSE stream (`text/event-stream`, keepalive comment every 15 s). Both reads are owner-scoped
+  and a foreign id is a 404. A second `POST` while a run is active returns that run, so a
+  double-click cannot pay twice.
+- **Progress plumbing**: `run_search(..., progress=...)` reports discovery, climate, per
+  destination research (with `done`/`total` and cached/failed flags), shortlist and ranking.
+  Events go to an in-process channel (replayed for reconnecting tabs) and the latest one is
+  persisted for the polling fallback. Progress write failures are logged, never fatal.
+- **Restarts**: the lifespan marks `queued`/`running` rows as failed with an explicit message, so
+  a dead run never shows as running. `POST /api/search` (synchronous) is unchanged for scripts.
+- **Known limit**: live event replay is per process; with multiple workers the stream falls back
+  to the stored row (final result) rather than live progress. Render runs one process.
+
+**What changed — frontend:**
+
+- `lib/api.ts` gains `startSearchJob`/`getSearchJob`/`searchJobEventsUrl`;
+  `components/search-progress.tsx` renders one card per stage with a live status dot, the current
+  message, elapsed time, a research progress bar and a chip per destination (ok / cached /
+  failed).
+- `discovery-panel.tsx` no longer awaits the long POST: it starts the job, opens `EventSource`
+  on `/api/search/jobs/{id}/events`, replays progress, then renders the results from the `done`
+  event. If the stream drops it confirms through `GET` (the job keeps running), and the job id is
+  kept in `sessionStorage` so a reload reattaches instead of losing the run.
+
+**Tests.** `tests/test_search_jobs.py` covers the full fixture run through the job API, the SSE
+stream (progress + done), auth, ownership, past-date rejection, a live run failing cleanly without
+a key, and replaying a finished job after the in-process channel is gone.
+`tests/test_cost_research.py` asserts one progress event per researched destination;
+`tests/test_migrations.py` knows about `0003`. **141 backend tests collected, 140 passing** (1
+sandbox-blocked `tmp_path` case); `ruff`, `npm run typecheck` and `npm run lint` pass.
 
 ## Latest changes — 2026-12-07
 

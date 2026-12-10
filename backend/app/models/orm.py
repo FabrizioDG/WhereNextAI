@@ -92,3 +92,43 @@ class DestinationReportRow(Base):
     version: Mapped[int] = mapped_column(Integer)
     payload_json: Mapped[str] = mapped_column(Text)
     fetched_at: Mapped[int] = mapped_column(Integer, index=True)
+
+
+class UsageCounter(Base):
+    """Provider usage for the current period, persisted so it survives restarts.
+
+    One row per provider. `period` is `YYYY-MM` for monthly caps and `YYYY-MM-DD` for daily
+    ones: a new period simply replaces the row, which is why no history is kept.
+    """
+
+    __tablename__ = "usage_counters"
+
+    provider: Mapped[str] = mapped_column(String(40), primary_key=True)
+    period: Mapped[str] = mapped_column(String(10))
+    used: Mapped[int] = mapped_column(Integer)
+    updated_at: Mapped[int] = mapped_column(Integer)
+
+
+class SearchJob(Base):
+    """A search running in the background so a long run never looks like a failed request.
+
+    Rows are keyed by an unguessable id, scoped to the owner, and kept for a day: the SSE
+    stream and the polling fallback both read from here when the in-process channel is gone
+    (server restart, or a second worker).
+    """
+
+    __tablename__ = "search_jobs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # queued | running | done | failed
+    status: Mapped[str] = mapped_column(String(10), index=True)
+    created_at: Mapped[int] = mapped_column(Integer, index=True)
+    updated_at: Mapped[int] = mapped_column(Integer)
+    request_json: Mapped[str] = mapped_column(Text)
+    # Latest progress event, so a reconnect can render the current stage immediately.
+    progress_json: Mapped[str] = mapped_column(Text, default="{}")
+    response_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -81,6 +81,13 @@ Continent/country targeting, example Japan (curated Flights fallback):
 - **Search history**: every search is saved per user with its full result snapshot. The
   History page lists, paginates and deletes entries; "Reopen" restores the original form and
   results without new provider calls or refreshed prices.
+- **Background searches with live progress**: `POST /api/search/jobs` returns an id immediately
+  and runs the search in the background; the UI streams it over SSE
+  (`GET /api/search/jobs/{id}/events`) and shows one card per stage (discovery, climate, one
+  event per researched destination with cached/failed flags, shortlist, ranking) plus elapsed
+  time. `GET /api/search/jobs/{id}` is the polling/reload fallback, and the run survives a tab
+  reload and lands in History when it finishes. The synchronous `POST /api/search` remains for
+  scripts. Like the rest of the API, the job endpoints are per-user.
 - **Persistent SQLite cache**: climate 180 days, Flights 1h, Hotels 6h. Repeated
   searches and backend restarts reuse provider responses instead of paying again.
 - **Transparency**: score coverage, filter counts, provider calls, SerpApi monthly usage,

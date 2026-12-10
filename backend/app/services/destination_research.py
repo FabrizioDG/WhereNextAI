@@ -27,6 +27,7 @@ from app.models.schemas import (
 from app.providers.http import ProviderError
 from app.services.cost_research import CostResearchResult
 from app.services.destination_reports import REPORT_PROMPT_VERSION, DestinationReportStore
+from app.services.progress import ProgressCallback, tell
 
 # The extraction model has a `date` field, which would shadow the `date` type inside the class
 # body; the annotation below uses this alias instead.
@@ -626,6 +627,7 @@ async def research_candidates(
     researcher: LiveDestinationResearcher,
     *,
     concurrency: int = 4,
+    progress: ProgressCallback | None = None,
 ) -> ResearchTotals:
     """Research every candidate the run budget covers; the rest are marked, not silently lost."""
     totals = ResearchTotals()
@@ -639,8 +641,19 @@ async def research_candidates(
             )
         return totals
     semaphore = asyncio.Semaphore(max(1, concurrency))
+    finished = 0
+    finished_lock = asyncio.Lock()
+
+    tell(
+        progress,
+        "research",
+        f"Researching {limit} destinations (activities, events, interest fit and costs)",
+        done=0,
+        total=limit,
+    )
 
     async def run(candidate: Candidate) -> tuple[Candidate, ResearchOutcome | None, str | None]:
+        nonlocal finished
         flight = candidate.flight
         departure = flight.departure_date if flight is not None else request.earliest_departure
         async with semaphore:
@@ -654,8 +667,28 @@ async def research_candidates(
                     window_end=request.latest_return,
                 )
             except ProviderError as exc:
-                return candidate, None, f"Destination research failed: {exc}"
-        return candidate, outcome, None
+                error = f"Destination research failed: {exc}"
+                outcome = None
+            else:
+                error = None
+        async with finished_lock:
+            finished += 1
+            done = finished
+        tell(
+            progress,
+            "research",
+            (
+                f"Researched {candidate.destination.name}"
+                if error is None
+                else f"Research failed for {candidate.destination.name}"
+            ),
+            done=done,
+            total=limit,
+            destination=candidate.destination.name,
+            cached=bool(outcome and outcome.cached),
+            failed=error is not None,
+        )
+        return candidate, outcome, error
 
     results = await asyncio.gather(*(run(candidate) for candidate in candidates[:limit]))
     for candidate, outcome, error in results:
